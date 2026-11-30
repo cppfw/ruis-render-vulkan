@@ -761,17 +761,9 @@ void context::set_scissor(const r4::rectangle<uint32_t>& r)
 r4::rectangle<uint32_t> context::get_viewport() const
 {
 	// the viewport is stored in top-left origin coordinates (x right, y down),
-	// exactly as set_viewport() accepts. Until set_viewport() is called, fall
-	// back to the effective target's dimensions (framebuffer when rendering to
-	// a framebuffer, otherwise the swapchain).
-	if (this->viewport.d.x() != 0 || this->viewport.d.y() != 0) {
-		return this->viewport;
-	}
-	if (this->current_fb != nullptr) {
-		const auto d = this->current_fb->dims();
-		return {0, 0, d.x(), d.y()};
-	}
-	return {0, 0, this->window_dims.x(), this->window_dims.y()};
+	// exactly as set_viewport() accepts. Until set_viewport() is called it is
+	// zero-sized by default.
+	return this->viewport;
 }
 
 void context::set_viewport(const r4::rectangle<uint32_t>& r)
