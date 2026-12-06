@@ -38,6 +38,19 @@ void create_instance_and_physical_device(
 		c_extensions.push_back(e.c_str());
 	}
 
+	// VK_KHR_portability_enumeration allows enumerating Vulkan drivers that implement
+	// only a subset of Vulkan (e.g. MoltenVK on Apple platforms, which implements the
+	// Vulkan portability subset on top of Metal). If the extension is requested, the
+	// corresponding instance creation flag must be set as well, otherwise the loader
+	// skips such drivers and vkCreateInstance() fails with VK_ERROR_INCOMPATIBLE_DRIVER.
+	bool enumerate_portability = false;
+	for (const auto& e : instance_extensions) {
+		if (e == VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME) {
+			enumerate_portability = true;
+			break;
+		}
+	}
+
 	const auto app_info = VkApplicationInfo{
 		.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
 		.pApplicationName = "ruisapp",
@@ -47,6 +60,9 @@ void create_instance_and_physical_device(
 	VkInstanceCreateInfo info{};
 	info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
 	info.pApplicationInfo = &app_info;
+	if (enumerate_portability) {
+		info.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+	}
 	if (!c_extensions.empty()) {
 		info.enabledExtensionCount = uint32_t(c_extensions.size());
 		info.ppEnabledExtensionNames = c_extensions.data();
