@@ -1033,11 +1033,14 @@ void context::draw_indexed(
 			.extent = {uint32_t(s.d.x()), uint32_t(s.d.y())}
 		};
 	} else {
-		// use the effective viewport size (framebuffer dims when rendering to a texture)
+		// when the scissor is disabled, cover the whole viewport rect (including its
+		// origin), the same as the Metal backend does. Using a zero origin here would
+		// clip off the bottom of an inset viewport (e.g. the non-fullscreen iOS window,
+		// whose viewport is pushed down by the status-bar inset), leaving a black gap.
 		const auto evp = this->get_viewport();
 		scissor = VkRect2D{
-			.offset = {        0,         0},
-			.extent = {evp.d.x(), evp.d.y()}
+			.offset = {int32_t(evp.p.x()), int32_t(evp.p.y())},
+			.extent = {         evp.d.x(),          evp.d.y()}
 		};
 	}
 	vkCmdSetScissor(this->command_buffer, 0, 1, &scissor);
