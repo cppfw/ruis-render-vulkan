@@ -43,11 +43,10 @@ vertex_buffer::vertex_buffer(
 vertex_buffer::~vertex_buffer()
 {
 	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast, "the renderer owns the object; the base-class reference comes from the ruis API")
-	const auto& ctx = static_cast<const ruis::render::vulkan::factory&>(this->factory.get());
-	if (this->buffer != VK_NULL_HANDLE) {
-		vkDestroyBuffer(ctx.device, this->buffer, nullptr);
-		vkFreeMemory(ctx.device, this->memory, nullptr);
-	}
+	const auto& f = static_cast<const ruis::render::vulkan::factory&>(this->factory.get());
+	// defer the destruction: the buffer may still be referenced by a context's
+	// recorded-but-not-submitted command buffer
+	f.defer_destroy({.buffer = this->buffer, .memory = this->memory});
 }
 
 void vertex_buffer::create_vk_buffer(

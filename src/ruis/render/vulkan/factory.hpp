@@ -177,7 +177,49 @@ public:
 	// called from the texture_2d constructor after the data is converted to RGBA.
 	void upload_texture(texture_2d* t) const;
 
+	// ===============================
+	// = deferred destruction =
+
+	// A set of Vulkan handles created by the factory that must be destroyed together.
+	// Handles that are not part of a particular object are VK_NULL_HANDLE.
+	struct deferred_destruction {
+		VkFramebuffer framebuffer = VK_NULL_HANDLE;
+		VkSampler sampler = VK_NULL_HANDLE;
+		VkImageView image_view = VK_NULL_HANDLE;
+		VkImage image = VK_NULL_HANDLE;
+		VkBuffer buffer = VK_NULL_HANDLE;
+		VkDeviceMemory memory = VK_NULL_HANDLE;
+	};
+
+	// Queue the given handles for destruction.
+	//
+	// A factory-created object (e.g. a texture or a vertex buffer) may still be
+	// referenced by a context's command buffer that is recorded but not yet submitted:
+	// destroying such an object immediately would invalidate that command buffer (and,
+	// on some drivers, cause device loss). Therefore, if any render context currently
+	// has a frame in flight (recorded, or submitted but not yet complete), the handles
+	// are queued and destroyed once the last in-flight frame completes; otherwise they
+	// are destroyed immediately.
+	void defer_destroy(const deferred_destruction& handles) const;
+
+	// Notify the factory that the calling context has begun recording a frame: from this
+	// point on, its command buffer may reference any object created by the factory.
+	void frame_begun() const;
+
+	// Notify the factory that the calling context has finished a frame: its command
+	// buffer is no longer recording (or the submitted GPU work has completed). Once no
+	// frames are in flight anymore, all deferred destructions are executed.
+	void frame_finished() const;
+
 private:
+	void destroy_deferred(const deferred_destruction& handles) const;
+	void flush_deferred() const;
+
+	// objects queued for destruction (see defer_destroy())
+	mutable std::vector<deferred_destruction> deferred_destroys;
+	// the number of contexts with a frame in flight (recorded, or submitted but not
+	// yet complete); deferred destructions are executed when it reaches zero
+	mutable uint32_t frames_in_flight = 0;
 	// ---- one-shot command submission (texture uploads) ----
 	VkCommandPool one_shot_pool = VK_NULL_HANDLE;
 	VkCommandBuffer one_shot_command_buffer = VK_NULL_HANDLE;
