@@ -38,22 +38,22 @@ namespace ruis::render::vulkan {
  * corresponding @c vkDestroy* / @c vkFree* function.
  */
 template <typename t_type, void (*destroy_fn)(VkDevice, t_type, const VkAllocationCallbacks*)>
-class vk_owner
+class vk_guard
 {
 public:
 	using handle_type = t_type;
 
-	vk_owner() = default;
+	vk_guard() = default;
 
-	vk_owner(VkDevice device, t_type handle) :
+	vk_guard(VkDevice device, t_type handle) :
 		m_device(device),
 		m_handle(handle)
 	{}
 
-	vk_owner(const vk_owner&) = delete;
-	vk_owner& operator=(const vk_owner&) = delete;
+	vk_guard(const vk_guard&) = delete;
+	vk_guard& operator=(const vk_guard&) = delete;
 
-	vk_owner(vk_owner&& o) noexcept :
+	vk_guard(vk_guard&& o) noexcept :
 		m_device(o.m_device),
 		m_handle(o.m_handle)
 	{
@@ -61,7 +61,7 @@ public:
 		o.m_handle = VK_NULL_HANDLE;
 	}
 
-	vk_owner& operator=(vk_owner&& o) noexcept
+	vk_guard& operator=(vk_guard&& o) noexcept
 	{
 		if (this != &o) {
 			this->destroy();
@@ -73,7 +73,7 @@ public:
 		return *this;
 	}
 
-	~vk_owner()
+	~vk_guard()
 	{
 		this->destroy();
 	}
@@ -104,7 +104,7 @@ public:
 	}
 
 	// release the ownership without destroying the handle and return it
-	t_type detach() noexcept
+	t_type release() noexcept
 	{
 		const auto res = this->m_handle;
 		this->m_device = VK_NULL_HANDLE;
@@ -128,7 +128,7 @@ private:
 	t_type m_handle = VK_NULL_HANDLE;
 };
 
-// destruction functions for the vk_owner instantiations
+// destruction functions for the vk_guard instantiations
 
 inline void destroy_vk_buffer(VkDevice d, VkBuffer h, const VkAllocationCallbacks* a)
 {
@@ -217,23 +217,23 @@ inline void destroy_vk_device_memory(VkDevice d, VkDeviceMemory h, const VkAlloc
 
 // the RAII handle wrappers
 
-using vk_buffer = vk_owner<VkBuffer, destroy_vk_buffer>;
-using vk_command_pool = vk_owner<VkCommandPool, destroy_vk_command_pool>;
-using vk_descriptor_pool = vk_owner<VkDescriptorPool, destroy_vk_descriptor_pool>;
-using vk_descriptor_set_layout = vk_owner<VkDescriptorSetLayout, destroy_vk_descriptor_set_layout>;
-using vk_fence = vk_owner<VkFence, destroy_vk_fence>;
-using vk_framebuffer = vk_owner<VkFramebuffer, destroy_vk_framebuffer>;
-using vk_image = vk_owner<VkImage, destroy_vk_image>;
-using vk_image_view = vk_owner<VkImageView, destroy_vk_image_view>;
-using vk_pipeline = vk_owner<VkPipeline, destroy_vk_pipeline>;
-using vk_pipeline_cache = vk_owner<VkPipelineCache, destroy_vk_pipeline_cache>;
-using vk_pipeline_layout = vk_owner<VkPipelineLayout, destroy_vk_pipeline_layout>;
-using vk_render_pass = vk_owner<VkRenderPass, destroy_vk_render_pass>;
-using vk_sampler = vk_owner<VkSampler, destroy_vk_sampler>;
-using vk_semaphore = vk_owner<VkSemaphore, destroy_vk_semaphore>;
-using vk_shader_module = vk_owner<VkShaderModule, destroy_vk_shader_module>;
-using vk_swapchain = vk_owner<VkSwapchainKHR, destroy_vk_swapchain>;
-using vk_device_memory = vk_owner<VkDeviceMemory, destroy_vk_device_memory>;
+using vk_buffer = vk_guard<VkBuffer, destroy_vk_buffer>;
+using vk_command_pool = vk_guard<VkCommandPool, destroy_vk_command_pool>;
+using vk_descriptor_pool = vk_guard<VkDescriptorPool, destroy_vk_descriptor_pool>;
+using vk_descriptor_set_layout = vk_guard<VkDescriptorSetLayout, destroy_vk_descriptor_set_layout>;
+using vk_fence = vk_guard<VkFence, destroy_vk_fence>;
+using vk_framebuffer = vk_guard<VkFramebuffer, destroy_vk_framebuffer>;
+using vk_image = vk_guard<VkImage, destroy_vk_image>;
+using vk_image_view = vk_guard<VkImageView, destroy_vk_image_view>;
+using vk_pipeline = vk_guard<VkPipeline, destroy_vk_pipeline>;
+using vk_pipeline_cache = vk_guard<VkPipelineCache, destroy_vk_pipeline_cache>;
+using vk_pipeline_layout = vk_guard<VkPipelineLayout, destroy_vk_pipeline_layout>;
+using vk_render_pass = vk_guard<VkRenderPass, destroy_vk_render_pass>;
+using vk_sampler = vk_guard<VkSampler, destroy_vk_sampler>;
+using vk_semaphore = vk_guard<VkSemaphore, destroy_vk_semaphore>;
+using vk_shader_module = vk_guard<VkShaderModule, destroy_vk_shader_module>;
+using vk_swapchain = vk_guard<VkSwapchainKHR, destroy_vk_swapchain>;
+using vk_device_memory = vk_guard<VkDeviceMemory, destroy_vk_device_memory>;
 
 /**
  * @brief Owning RAII wrapper for a command buffer allocated from a command pool.
