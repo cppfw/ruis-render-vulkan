@@ -243,13 +243,12 @@ void texture_2d::record_upload_commands(VkCommandBuffer cmd, VkBuffer staging_bu
 texture_2d::~texture_2d()
 {
 	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast, "the factory is owned by the renderer; the base-class reference comes from the ruis API")
-	const auto& ctx = static_cast<const ruis::render::vulkan::factory&>(this->factory.get());
-	vkDestroySampler(ctx.device, this->sampler, nullptr);
-	vkDestroyImageView(ctx.device, this->image_view, nullptr);
-	vkDestroyImage(ctx.device, this->image, nullptr);
-	if (this->memory != VK_NULL_HANDLE) {
-		vkFreeMemory(ctx.device, this->memory, nullptr);
-	}
+	const auto& f = static_cast<const ruis::render::vulkan::factory&>(this->factory.get());
+	// defer the destruction: the sampler/image may still be referenced by a context's
+	// recorded-but-not-submitted command buffer
+	f.defer_destroy(
+		{.sampler = this->sampler, .image_view = this->image_view, .image = this->image, .memory = this->memory}
+	);
 }
 
 void texture_2d::create_image(rasterimage::dimensioned::dimensions_type dims)

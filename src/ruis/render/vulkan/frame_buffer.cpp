@@ -76,8 +76,10 @@ frame_buffer::~frame_buffer()
 {
 	if (this->framebuffer != VK_NULL_HANDLE) {
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast, "the renderer owns the object; the base-class reference comes from the ruis API")
-		auto& ctx = static_cast<const context&>(this->rendering_context.get());
-		vkDestroyFramebuffer(ctx.device, this->framebuffer, nullptr);
+		const auto& ctx = static_cast<const context&>(this->rendering_context.get());
+		// defer the destruction: the framebuffer may still be referenced by a context's
+		// recorded-but-not-submitted command buffer
+		ctx.factory.get().defer_destroy({.framebuffer = this->framebuffer});
 	}
 }
 

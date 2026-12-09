@@ -263,8 +263,62 @@ private:
 	bool render_pass_in_progress = false;
 	int current_swapchain_image = -1;
 	bool pending_clear = false; // the next render pass should clear the attachments
-	// descriptor sets allocated this frame, freed at the end of the frame
-	std::vector<VkDescriptorSet> frame_descriptor_sets;
+
+	// descriptor sets allocated this frame, freed at the end of the frame.
+	// Each set is held in a wrapper that frees it back to the descriptor pool in its
+	// destructor, so the sets are released automatically when this vector is cleared
+	// or destroyed and no explicit free function is needed.
+	struct descriptor_set_wrapper {
+		VkDevice device = VK_NULL_HANDLE;
+		VkDescriptorPool pool = VK_NULL_HANDLE;
+		VkDescriptorSet set = VK_NULL_HANDLE;
+
+		descriptor_set_wrapper(VkDevice device, VkDescriptorPool pool, VkDescriptorSet set) :
+			device(device),
+			pool(pool),
+			set(set)
+		{}
+
+		descriptor_set_wrapper(const descriptor_set_wrapper&) = delete;
+		descriptor_set_wrapper& operator=(const descriptor_set_wrapper&) = delete;
+
+		descriptor_set_wrapper(descriptor_set_wrapper&& o) noexcept :
+			device(o.device),
+			pool(o.pool),
+			set(o.set)
+		{
+			o.set = VK_NULL_HANDLE;
+		}
+
+		descriptor_set_wrapper& operator=(descriptor_set_wrapper&& o) noexcept
+		{
+			if (this != &o) {
+				this->release();
+				this->device = o.device;
+				this->pool = o.pool;
+				this->set = o.set;
+				o.set = VK_NULL_HANDLE;
+			}
+			return *this;
+		}
+
+		~descriptor_set_wrapper()
+		{
+			this->release();
+		}
+
+	private:
+		// free the descriptor set back to the pool; the result is ignored, because this
+		// can only fail with invalid handles (and an exception must not escape a destructor)
+		void release()
+		{
+			if (this->set != VK_NULL_HANDLE) {
+				vkFreeDescriptorSets(this->device, this->pool, 1, &this->set);
+			}
+		}
+	};
+
+	std::vector<descriptor_set_wrapper> frame_descriptor_sets;
 	// true if the current frame has acquired a swapchain image (i.e. rendered to screen)
 	bool frame_has_swapchain = false;
 	// the render pass of the in-progress render pass (the pipeline must match it)
@@ -305,7 +359,6 @@ private:
 	void begin_render_pass_internal(bool has_depth);
 	void end_render_pass_internal();
 	void submit_frame(bool present);
-	void free_descriptor_sets();
 	// grow the UBO ring by one slot (buffer + memory + persistent mapping)
 	void allocate_ubo_slot();
 	VkShaderModule create_shader_module(const void* spirv, size_t size_words) const;

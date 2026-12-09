@@ -590,6 +590,13 @@ context::~context()
 {
 	vkDeviceWaitIdle(this->device);
 
+	// if a frame was still in flight (e.g. recorded but not submitted), release the
+	// factory's frame count; this may also execute deferred destructions queued while
+	// the frame was in flight
+	if (this->frame_begun) {
+		this->factory.get().frame_finished();
+	}
+
 	// destroy frame state
 	if (this->frame_fence != VK_NULL_HANDLE) {
 		vkDestroyFence(this->device, this->frame_fence, nullptr);
@@ -611,6 +618,9 @@ context::~context()
 		vkDestroyPipeline(this->device, pipeline, nullptr);
 	}
 
+	// release the descriptor sets allocated this frame (the wrappers free the sets back
+	// to the pool in their destructors); this must happen before the pool is destroyed
+	this->frame_descriptor_sets.clear();
 	if (this->descriptor_pool != VK_NULL_HANDLE) {
 		vkDestroyDescriptorPool(this->device, this->descriptor_pool, nullptr);
 	}
@@ -861,6 +871,13 @@ void context::ensure_frame_began()
 	};
 	check_vk_result(vkBeginCommandBuffer(this->command_buffer, &begin_info), "vkBeginCommandBuffer");
 
+	// the command buffer is recording again: from now on, until the frame is submitted and
+	// the GPU work is complete, it may reference any object created by the factory, so the
+	// factory must not destroy such objects immediately (see factory::defer_destroy());
+	// the factory's frame count is released once the frame is submitted and the GPU work
+	// is complete, or the frame is abandoned (see factory::frame_finished())
+	this->factory.get().frame_begun();
+
 	this->frame_begun = true;
 	this->frame_has_swapchain = false;
 	this->current_swapchain_image = -1;
@@ -868,7 +885,6 @@ void context::ensure_frame_began()
 	// on the frame fence above), so its UBO slots are safe to reuse
 	this->ubo_ring_index = 0;
 	// free any leftover descriptor sets from a skipped frame
-	this->free_descriptor_sets();
 	this->frame_descriptor_sets.clear();
 }
 
@@ -938,7 +954,7 @@ VkDescriptorSet context::allocate_descriptor_set(
 		.pSetLayouts = &dsl
 	};
 	check_vk_result(vkAllocateDescriptorSets(this->device, &alloc_info, &set), "vkAllocateDescriptorSets");
-	this->frame_descriptor_sets.push_back(set);
+	this->frame_descriptor_sets.emplace_back(this->device, this->descriptor_pool, set);
 
 	std::vector<VkWriteDescriptorSet> writes;
 
@@ -1181,11 +1197,15 @@ rasterimage::image_variant context::readback_framebuffer_color(const ruis::rende
 		// wait for the GPU to finish using vkQueueWaitIdle (works on AMD driver)
 		check_vk_result(vkQueueWaitIdle(this->queue), "vkQueueWaitIdle");
 		this->frame_submitted = false;
+		this->frame_descriptor_sets.clear();
+		// the frame is submitted and the GPU has finished with it: release the factory's
+		// frame count (this may also execute deferred destructions)
+		if (this->frame_begun) {
+			this->factory.get().frame_finished();
+		}
 		this->frame_begun = false;
 		this->frame_has_swapchain = false;
 		this->current_swapchain_image = -1;
-		this->free_descriptor_sets();
-		this->frame_descriptor_sets.clear();
 	}
 
 	// read the data back
@@ -1496,6 +1516,12 @@ void context::begin_render_pass_internal(bool has_depth)
 				throw std::runtime_error("vkAcquireNextImageKHR failed: " + std::to_string(int(res)));
 			}
 			if (res == VK_TIMEOUT) {
+				// the frame was abandoned before anything was recorded into it (the image
+				// acquisition is the first command of a freshly reset command buffer):
+				// release the factory's frame count
+				if (this->frame_begun) {
+					this->factory.get().frame_finished();
+				}
 				this->frame_begun = false;
 				this->render_pass_in_progress = false;
 				this->active_render_pass = VK_NULL_HANDLE;
@@ -1662,8 +1688,14 @@ void context::submit_frame(bool present)
 	}
 
 	// free the descriptor sets allocated this frame
-	this->free_descriptor_sets();
 	this->frame_descriptor_sets.clear();
+
+	// the frame is submitted and the GPU has finished with it: release the factory's frame
+	// count; this may also execute deferred destructions queued while the frame was in
+	// flight
+	if (this->frame_begun) {
+		this->factory.get().frame_finished();
+	}
 
 	// reset the frame state
 	this->frame_begun = false;
@@ -1673,19 +1705,6 @@ void context::submit_frame(bool present)
 	this->active_render_pass = VK_NULL_HANDLE;
 	this->active_has_depth = false;
 	this->pending_clear = false;
-}
-
-void context::free_descriptor_sets()
-{
-	if (this->frame_descriptor_sets.empty()) {
-		return;
-	}
-	vkFreeDescriptorSets(
-		this->device,
-		this->descriptor_pool,
-		uint32_t(this->frame_descriptor_sets.size()),
-		this->frame_descriptor_sets.data()
-	);
 }
 
 VkShaderModule context::create_shader_module(const void* spirv, size_t size_words) const

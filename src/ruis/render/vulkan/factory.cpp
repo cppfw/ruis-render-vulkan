@@ -150,6 +150,9 @@ factory::factory(const utki::shared_ref<const surface>& surface) : //
 
 factory::~factory()
 {
+	// destroy any objects queued for deferred destruction (see defer_destroy())
+	this->flush_deferred();
+
 	// ---- shared descriptor / pipeline resources ----
 	if (this->pipeline_cache != VK_NULL_HANDLE) {
 		vkDestroyPipelineCache(this->device, this->pipeline_cache, nullptr);
@@ -176,6 +179,64 @@ factory::~factory()
 	}
 	if (this->one_shot_pool != VK_NULL_HANDLE) {
 		vkDestroyCommandPool(this->device, this->one_shot_pool, nullptr);
+	}
+}
+
+void factory::frame_begun() const
+{
+	++this->frames_in_flight;
+}
+
+void factory::frame_finished() const
+{
+	utki::assert(this->frames_in_flight > 0, SL);
+	--this->frames_in_flight;
+	if (this->frames_in_flight == 0) {
+		this->flush_deferred();
+	}
+}
+
+void factory::defer_destroy(const deferred_destruction& handles) const
+{
+	if (this->frames_in_flight == 0) {
+		// no context has a frame in flight: nothing can reference the object anymore
+		this->destroy_deferred(handles);
+		return;
+	}
+	// a context may still have the object bound in a recorded-but-not-submitted command
+	// buffer: queue the destruction until the last in-flight frame completes
+	this->deferred_destroys.push_back(handles);
+}
+
+void factory::flush_deferred() const
+{
+	auto handles = std::move(this->deferred_destroys);
+	for (const auto& h : handles) {
+		this->destroy_deferred(h);
+	}
+}
+
+void factory::destroy_deferred(const deferred_destruction& handles) const
+{
+	// destroy the handles in the reverse order of their dependencies:
+	// framebuffer -> sampler -> image view -> image -> buffer -> memory
+	if (handles.framebuffer != VK_NULL_HANDLE) {
+		vkDestroyFramebuffer(this->device, handles.framebuffer, nullptr);
+	}
+	if (handles.sampler != VK_NULL_HANDLE) {
+		vkDestroySampler(this->device, handles.sampler, nullptr);
+	}
+	if (handles.image_view != VK_NULL_HANDLE) {
+		vkDestroyImageView(this->device, handles.image_view, nullptr);
+	}
+	if (handles.image != VK_NULL_HANDLE) {
+		vkDestroyImage(this->device, handles.image, nullptr);
+	}
+	if (handles.buffer != VK_NULL_HANDLE) {
+		vkDestroyBuffer(this->device, handles.buffer, nullptr);
+	}
+	if (handles.memory != VK_NULL_HANDLE) {
+		vkFreeMemory(this->device, handles.memory, nullptr);
 	}
 }
 
