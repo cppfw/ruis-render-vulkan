@@ -618,6 +618,9 @@ context::~context()
 		vkDestroyPipeline(this->device, pipeline, nullptr);
 	}
 
+	// release the descriptor sets allocated this frame (the wrappers free the sets back
+	// to the pool in their destructors); this must happen before the pool is destroyed
+	this->frame_descriptor_sets.clear();
 	if (this->descriptor_pool != VK_NULL_HANDLE) {
 		vkDestroyDescriptorPool(this->device, this->descriptor_pool, nullptr);
 	}
@@ -882,7 +885,6 @@ void context::ensure_frame_began()
 	// on the frame fence above), so its UBO slots are safe to reuse
 	this->ubo_ring_index = 0;
 	// free any leftover descriptor sets from a skipped frame
-	this->free_descriptor_sets();
 	this->frame_descriptor_sets.clear();
 }
 
@@ -952,7 +954,7 @@ VkDescriptorSet context::allocate_descriptor_set(
 		.pSetLayouts = &dsl
 	};
 	check_vk_result(vkAllocateDescriptorSets(this->device, &alloc_info, &set), "vkAllocateDescriptorSets");
-	this->frame_descriptor_sets.push_back(set);
+	this->frame_descriptor_sets.emplace_back(this->device, this->descriptor_pool, set);
 
 	std::vector<VkWriteDescriptorSet> writes;
 
@@ -1192,7 +1194,6 @@ rasterimage::image_variant context::readback_framebuffer_color(const ruis::rende
 		// wait for the GPU to finish using vkQueueWaitIdle (works on AMD driver)
 		check_vk_result(vkQueueWaitIdle(this->queue), "vkQueueWaitIdle");
 		this->frame_submitted = false;
-		this->free_descriptor_sets();
 		this->frame_descriptor_sets.clear();
 		// the frame is submitted and the GPU has finished with it: release the factory's
 		// frame count (this may also execute deferred destructions)
@@ -1684,7 +1685,6 @@ void context::submit_frame(bool present)
 	}
 
 	// free the descriptor sets allocated this frame
-	this->free_descriptor_sets();
 	this->frame_descriptor_sets.clear();
 
 	// the frame is submitted and the GPU has finished with it: release the factory's frame
@@ -1702,19 +1702,6 @@ void context::submit_frame(bool present)
 	this->active_render_pass = VK_NULL_HANDLE;
 	this->active_has_depth = false;
 	this->pending_clear = false;
-}
-
-void context::free_descriptor_sets()
-{
-	if (this->frame_descriptor_sets.empty()) {
-		return;
-	}
-	vkFreeDescriptorSets(
-		this->device,
-		this->descriptor_pool,
-		uint32_t(this->frame_descriptor_sets.size()),
-		this->frame_descriptor_sets.data()
-	);
 }
 
 VkShaderModule context::create_shader_module(const void* spirv, size_t size_words) const
