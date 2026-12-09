@@ -27,13 +27,16 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 #include <utki/span.hpp>
 #include <vulkan/vulkan.h>
 
+#include "raii.hpp"
+
 namespace ruis::render::vulkan {
 
 class index_buffer : public ruis::render::index_buffer
 {
 public:
-	VkBuffer buffer = VK_NULL_HANDLE;
-	VkDeviceMemory memory = VK_NULL_HANDLE;
+	// the GPU buffer and its device memory (RAII-owned)
+	vk_buffer buffer;
+	vk_device_memory memory;
 	VkIndexType index_type = VK_INDEX_TYPE_UINT16;
 	uint32_t elements_count = 0;
 	uint32_t byte_size = 0;

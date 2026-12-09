@@ -26,6 +26,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 #include <ruis/render/texture_2d.hpp>
 #include <vulkan/vulkan.h>
 
+#include "raii.hpp"
 #include "vulkan.hpp"
 
 namespace ruis::render::vulkan {
@@ -33,10 +34,12 @@ namespace ruis::render::vulkan {
 class texture_2d : public ruis::render::texture_2d
 {
 public:
-	VkImage image = VK_NULL_HANDLE;
-	VkDeviceMemory memory = VK_NULL_HANDLE;
-	VkImageView image_view = VK_NULL_HANDLE;
-	VkSampler sampler = VK_NULL_HANDLE;
+	// the texture image, its device memory, its image view and its sampler
+	// (RAII-owned)
+	vk_image image;
+	vk_device_memory memory;
+	vk_image_view image_view;
+	vk_sampler sampler;
 	VkFormat format = VK_FORMAT_UNDEFINED;
 	rasterimage::format ri_format = rasterimage::format::rgba;
 

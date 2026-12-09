@@ -80,7 +80,7 @@ void vulkan_shader_render(
 		}
 	};
 
-	const auto pipeline = ctx.get_or_create_pipeline(
+	const auto& pipeline = ctx.get_or_create_pipeline(
 		kind,
 		textured,
 		to_vk_topology(va.rendering_mode),
@@ -95,12 +95,12 @@ void vulkan_shader_render(
 	const auto descriptor_set = ctx.allocate_descriptor_set(
 		textured,
 		ubo_buffer,
-		texture ? texture->image_view : VK_NULL_HANDLE,
-		texture ? texture->sampler : VK_NULL_HANDLE
+		texture ? texture->image_view.get() : VK_NULL_HANDLE,
+		texture ? texture->sampler.get() : VK_NULL_HANDLE
 	);
 
 	ctx.draw_indexed(
-		pipeline,
+		pipeline.get(),
 		textured ? ctx.factory.get().get_pipeline_layout_with_tex() : ctx.factory.get().get_pipeline_layout_no_tex(),
 		va,
 		descriptor_set

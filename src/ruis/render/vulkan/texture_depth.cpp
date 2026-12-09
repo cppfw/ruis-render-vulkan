@@ -21,6 +21,8 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 #include "texture_depth.hpp"
 
+#include <utility>
+
 #include "context.hpp"
 
 using namespace ruis::render::vulkan;
@@ -39,8 +41,11 @@ texture_depth::~texture_depth()
 	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast, "the renderer owns the object; the base-class reference comes from the ruis API")
 	const auto& f = static_cast<const ruis::render::vulkan::factory&>(this->factory.get());
 	// defer the destruction: the image may still be referenced by a context's
-	// recorded-but-not-submitted command buffer
-	f.defer_destroy({.image_view = this->image_view, .image = this->image, .memory = this->memory});
+	// recorded-but-not-submitted command buffer (the ownership of the handles is
+	// moved into the deferred destruction)
+	f.defer_destroy(
+		{.image_view = std::move(this->image_view), .image = std::move(this->image), .memory = std::move(this->memory)}
+	);
 }
 
 void texture_depth::create_image()
@@ -60,21 +65,25 @@ void texture_depth::create_image()
 		.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
 		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED
 	};
-	check_vk_result(vkCreateImage(ctx.device, &image_info, nullptr, &this->image), "vkCreateImage");
+	VkImage raw_image = VK_NULL_HANDLE;
+	check_vk_result(vkCreateImage(ctx.device, &image_info, nullptr, &raw_image), "vkCreateImage");
+	this->image.reset(ctx.device, raw_image);
 
 	VkMemoryRequirements mem_reqs{};
-	vkGetImageMemoryRequirements(ctx.device, this->image, &mem_reqs);
+	vkGetImageMemoryRequirements(ctx.device, this->image.get(), &mem_reqs);
 	const auto alloc_info = VkMemoryAllocateInfo{
 		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
 		.allocationSize = mem_reqs.size,
 		.memoryTypeIndex = pick_device_local_memory_type(ctx.physical_device, mem_reqs)
 	};
-	check_vk_result(vkAllocateMemory(ctx.device, &alloc_info, nullptr, &this->memory), "vkAllocateMemory");
-	check_vk_result(vkBindImageMemory(ctx.device, this->image, this->memory, 0), "vkBindImageMemory");
+	VkDeviceMemory raw_memory = VK_NULL_HANDLE;
+	check_vk_result(vkAllocateMemory(ctx.device, &alloc_info, nullptr, &raw_memory), "vkAllocateMemory");
+	this->memory.reset(ctx.device, raw_memory);
+	check_vk_result(vkBindImageMemory(ctx.device, this->image.get(), this->memory.get(), 0), "vkBindImageMemory");
 
 	const auto view_info = VkImageViewCreateInfo{
 		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-		.image = this->image,
+		.image = this->image.get(),
 		.viewType = VK_IMAGE_VIEW_TYPE_2D,
 		.format = VK_FORMAT_D32_SFLOAT,
 		.subresourceRange =
@@ -84,5 +93,7 @@ void texture_depth::create_image()
 							   .baseArrayLayer = 0,
 							   .layerCount = 1}
 	};
-	check_vk_result(vkCreateImageView(ctx.device, &view_info, nullptr, &this->image_view), "vkCreateImageView");
+	VkImageView raw_view = VK_NULL_HANDLE;
+	check_vk_result(vkCreateImageView(ctx.device, &view_info, nullptr, &raw_view), "vkCreateImageView");
+	this->image_view.reset(ctx.device, raw_view);
 }

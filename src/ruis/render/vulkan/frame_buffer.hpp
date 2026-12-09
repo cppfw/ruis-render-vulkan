@@ -23,6 +23,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 #include <ruis/render/frame_buffer.hpp>
 
+#include "raii.hpp"
 #include "texture_2d.hpp"
 #include "texture_depth.hpp"
 
@@ -55,7 +56,8 @@ public:
 	VkFramebuffer vulkan_framebuffer() const;
 
 private:
-	VkFramebuffer framebuffer = VK_NULL_HANDLE;
+	// the Vulkan framebuffer of this FBO (RAII-owned)
+	vk_framebuffer framebuffer;
 };
 
 } // namespace ruis::render::vulkan
