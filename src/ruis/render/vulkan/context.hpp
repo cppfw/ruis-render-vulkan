@@ -32,6 +32,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 #include "shaders/shader_common.hpp"
 
 #include "factory.hpp"
+#include "raii.hpp"
 #include "surface.hpp"
 #include "vulkan.hpp"
 
@@ -152,8 +153,10 @@ public:
 	// the render pass matching the current framebuffer and clear state
 	VkRenderPass get_current_render_pass(bool has_depth, bool clear) const;
 
-	// get or create a pipeline for the given shader + current state
-	VkPipeline get_or_create_pipeline(
+	// get or create a pipeline for the given shader + current state.
+	// NOTE: the returned pipeline is owned by the pipeline cache; it must not be
+	// destroyed by the caller.
+	const vk_pipeline& get_or_create_pipeline(
 		shader_kind kind, //
 		bool textured,
 		VkPrimitiveTopology topology,
@@ -213,7 +216,7 @@ private:
 	uint32_t graphics_queue_family = 0;
 
 	// ---- swapchain ----
-	VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+	vk_swapchain swapchain;
 	std::vector<VkImage> swapchain_images;
 	VkFormat swapchain_format = VK_FORMAT_UNDEFINED;
 	uint32_t swapchain_image_count = 0;
@@ -222,41 +225,42 @@ private:
 	bool swapchain_vsync = false; // vsync state used when swapchain was created
 
 	// depth image used by the swapchain render passes
-	VkImage depth_image = VK_NULL_HANDLE;
-	VkImageView depth_image_view = VK_NULL_HANDLE;
-	VkDeviceMemory depth_image_memory = VK_NULL_HANDLE;
+	// NOTE: this is declared before the render passes and the swapchain framebuffers,
+	// which reference it, so those are destroyed first.
+	vk_image_resource depth_image;
 
 	// ---- render passes ----
-	VkRenderPass swapchain_render_pass_clear = VK_NULL_HANDLE; // loadOp = CLEAR
-	VkRenderPass swapchain_render_pass_load = VK_NULL_HANDLE; // loadOp = LOAD
-	VkRenderPass fbo_render_pass_clear_depth = VK_NULL_HANDLE;
-	VkRenderPass fbo_render_pass_load_depth = VK_NULL_HANDLE;
-	VkRenderPass fbo_render_pass_clear_nod = VK_NULL_HANDLE;
-	VkRenderPass fbo_render_pass_load_nod = VK_NULL_HANDLE;
+	vk_render_pass swapchain_render_pass_clear; // loadOp = CLEAR
+	vk_render_pass swapchain_render_pass_load; // loadOp = LOAD
+	vk_render_pass fbo_render_pass_clear_depth;
+	vk_render_pass fbo_render_pass_load_depth;
+	vk_render_pass fbo_render_pass_clear_nod;
+	vk_render_pass fbo_render_pass_load_nod;
 
 	// ---- command submission ----
-	VkCommandPool command_pool = VK_NULL_HANDLE;
-	VkCommandBuffer command_buffer = VK_NULL_HANDLE;
-	VkFence frame_fence = VK_NULL_HANDLE;
+	// NOTE: the declaration order matters: the members are destroyed in the reverse
+	// order of declaration, so dependent objects (command buffers, descriptor sets)
+	// are always destroyed before the objects they depend on (their pools).
+	vk_command_pool command_pool;
+	vk_command_buffer command_buffer;
+	vk_fence frame_fence;
 	bool frame_submitted = false; // tracks whether a frame has been submitted (fence is pending)
-	VkSemaphore image_available_sem = VK_NULL_HANDLE;
-	VkSemaphore render_finished_sem = VK_NULL_HANDLE;
-	VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
+	vk_semaphore image_available_sem;
+	vk_semaphore render_finished_sem;
+	vk_descriptor_pool descriptor_pool;
 
 	// ---- per-draw uniform buffer ring ----
 	// each draw in a frame needs its own UBO, because the GPU reads the UBO contents at
 	// execution time (after the whole frame has been recorded), so a single shared UBO
 	// would be read by every draw with only the last written value.
-	std::vector<VkBuffer> ubo_ring;
-	std::vector<VkDeviceMemory> ubo_ring_mem;
-	std::vector<void*> ubo_ring_map; // kept mapped for fast per-draw writes
+	std::vector<vk_buffer_with_memory> ubo_ring; // the memories are kept mapped for fast per-draw writes
 	size_t ubo_ring_index = 0; // reset at the start of each frame
 
 	// DEBUG: 0 = screen (swapchain), 1 = offscreen framebuffer
 
 private:
 	// ---- cached pipelines ----
-	std::unordered_map<pipeline_key, VkPipeline, pipeline_key_hash> pipelines;
+	std::unordered_map<pipeline_key, vk_pipeline, pipeline_key_hash> pipelines;
 
 	// ---- current frame state ----
 	bool frame_begun = false;
@@ -265,69 +269,21 @@ private:
 	bool pending_clear = false; // the next render pass should clear the attachments
 
 	// descriptor sets allocated this frame, freed at the end of the frame.
-	// Each set is held in a wrapper that frees it back to the descriptor pool in its
-	// destructor, so the sets are released automatically when this vector is cleared
-	// or destroyed and no explicit free function is needed.
-	struct descriptor_set_wrapper {
-		VkDevice device = VK_NULL_HANDLE;
-		VkDescriptorPool pool = VK_NULL_HANDLE;
-		VkDescriptorSet set = VK_NULL_HANDLE;
-
-		descriptor_set_wrapper(VkDevice device, VkDescriptorPool pool, VkDescriptorSet set) :
-			device(device),
-			pool(pool),
-			set(set)
-		{}
-
-		descriptor_set_wrapper(const descriptor_set_wrapper&) = delete;
-		descriptor_set_wrapper& operator=(const descriptor_set_wrapper&) = delete;
-
-		descriptor_set_wrapper(descriptor_set_wrapper&& o) noexcept :
-			device(o.device),
-			pool(o.pool),
-			set(o.set)
-		{
-			o.set = VK_NULL_HANDLE;
-		}
-
-		descriptor_set_wrapper& operator=(descriptor_set_wrapper&& o) noexcept
-		{
-			if (this != &o) {
-				this->release();
-				this->device = o.device;
-				this->pool = o.pool;
-				this->set = o.set;
-				o.set = VK_NULL_HANDLE;
-			}
-			return *this;
-		}
-
-		~descriptor_set_wrapper()
-		{
-			this->release();
-		}
-
-	private:
-		// free the descriptor set back to the pool; the result is ignored, because this
-		// can only fail with invalid handles (and an exception must not escape a destructor)
-		void release()
-		{
-			if (this->set != VK_NULL_HANDLE) {
-				vkFreeDescriptorSets(this->device, this->pool, 1, &this->set);
-			}
-		}
-	};
-
-	std::vector<descriptor_set_wrapper> frame_descriptor_sets;
+	// Each set is held in a wrapper (vk_descriptor_set) that frees it back to the
+	// descriptor pool in its destructor, so the sets are released automatically when
+	// this vector is cleared or destroyed and no explicit free function is needed.
+	// NOTE: this vector is declared after descriptor_pool, so the sets are always
+	// freed before the pool is destroyed.
+	std::vector<vk_descriptor_set> frame_descriptor_sets;
 	// true if the current frame has acquired a swapchain image (i.e. rendered to screen)
 	bool frame_has_swapchain = false;
 	// the render pass of the in-progress render pass (the pipeline must match it)
 	VkRenderPass active_render_pass = VK_NULL_HANDLE;
 	bool active_has_depth = false;
 	// cached image views for the swapchain images
-	std::vector<VkImageView> swapchain_image_views;
+	std::vector<vk_image_view> swapchain_image_views;
 	// framebuffers for the swapchain images (one per image)
-	std::vector<VkFramebuffer> swapchain_framebuffers;
+	std::vector<vk_framebuffer> swapchain_framebuffers;
 
 	// ---- renderer state ----
 	ruis::render::frame_buffer* current_fb = nullptr; // the current framebuffer (nullptr = screen)
@@ -348,7 +304,7 @@ private:
 	void create_swapchain_framebuffers();
 	// recreate the swapchain + depth image + framebuffers if the window was resized
 	void ensure_swapchain_valid();
-	VkPipeline build_pipeline(
+	vk_pipeline build_pipeline(
 		const pipeline_key& key, //
 		bool has_a1,
 		const void* vertex_spirv,
@@ -361,7 +317,7 @@ private:
 	void submit_frame(bool present);
 	// grow the UBO ring by one slot (buffer + memory + persistent mapping)
 	void allocate_ubo_slot();
-	VkShaderModule create_shader_module(const void* spirv, size_t size_words) const;
+	vk_shader_module create_shader_module(const void* spirv, size_t size_words) const;
 };
 
 } // namespace ruis::render::vulkan

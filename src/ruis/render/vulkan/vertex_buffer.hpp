@@ -28,6 +28,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 #include <utki/span.hpp>
 #include <vulkan/vulkan.h>
 
+#include "raii.hpp"
 #include "vulkan.hpp"
 
 namespace ruis::render::vulkan {
@@ -48,8 +49,9 @@ namespace ruis::render::vulkan {
 class vertex_buffer : public ruis::render::vertex_buffer
 {
 public:
-	VkBuffer buffer = VK_NULL_HANDLE;
-	VkDeviceMemory memory = VK_NULL_HANDLE;
+	// the GPU buffer and its device memory (RAII-owned)
+	vk_buffer buffer;
+	vk_device_memory memory;
 	uint32_t byte_size = 0;
 
 	vertex_buffer(

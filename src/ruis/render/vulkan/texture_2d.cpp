@@ -22,6 +22,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 #include "texture_2d.hpp"
 
 #include <cstring>
+#include <utility>
 #include <vector>
 
 #include "context.hpp"
@@ -118,7 +119,7 @@ texture_2d::texture_2d(
 				.newLayout = VK_IMAGE_LAYOUT_GENERAL,
 				.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
 				.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-				.image = this->image,
+				.image = this->image.get(),
 				.subresourceRange = range
 			};
 			vkCmdPipelineBarrier(
@@ -136,7 +137,7 @@ texture_2d::texture_2d(
 			const auto clear_color = VkClearColorValue{
 				.float32 = {0.0f, 0.0f, 0.0f, 0.0f}
 			};
-			vkCmdClearColorImage(cmd, this->image, VK_IMAGE_LAYOUT_GENERAL, &clear_color, 1, &range);
+			vkCmdClearColorImage(cmd, this->image.get(), VK_IMAGE_LAYOUT_GENERAL, &clear_color, 1, &range);
 			const auto barrier2 = VkImageMemoryBarrier{
 				.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
 				.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -145,7 +146,7 @@ texture_2d::texture_2d(
 				.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 				.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
 				.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-				.image = this->image,
+				.image = this->image.get(),
 				.subresourceRange = range
 			};
 			vkCmdPipelineBarrier(
@@ -187,7 +188,7 @@ void texture_2d::record_upload_commands(VkCommandBuffer cmd, VkBuffer staging_bu
 		.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
 		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-		.image = this->image,
+		.image = this->image.get(),
 		.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
 	};
 	vkCmdPipelineBarrier(
@@ -212,7 +213,7 @@ void texture_2d::record_upload_commands(VkCommandBuffer cmd, VkBuffer staging_bu
 		.imageOffset = {0, 0, 0},
 		.imageExtent = {w, h, 1}
 	};
-	vkCmdCopyBufferToImage(cmd, staging_buffer, this->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+	vkCmdCopyBufferToImage(cmd, staging_buffer, this->image.get(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
 	// transition to shader read-only
 	const auto img_barrier = VkImageMemoryBarrier{
@@ -223,7 +224,7 @@ void texture_2d::record_upload_commands(VkCommandBuffer cmd, VkBuffer staging_bu
 		.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 		.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
 		.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-		.image = this->image,
+		.image = this->image.get(),
 		.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
 	};
 	vkCmdPipelineBarrier(
@@ -245,9 +246,13 @@ texture_2d::~texture_2d()
 	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast, "the factory is owned by the renderer; the base-class reference comes from the ruis API")
 	const auto& f = static_cast<const ruis::render::vulkan::factory&>(this->factory.get());
 	// defer the destruction: the sampler/image may still be referenced by a context's
-	// recorded-but-not-submitted command buffer
+	// recorded-but-not-submitted command buffer (the ownership of the handles is
+	// moved into the deferred destruction)
 	f.defer_destroy(
-		{.sampler = this->sampler, .image_view = this->image_view, .image = this->image, .memory = this->memory}
+		{.sampler = std::move(this->sampler),
+		 .image_view = std::move(this->image_view),
+		 .image = std::move(this->image),
+		 .memory = std::move(this->memory)}
 	);
 }
 
@@ -269,21 +274,25 @@ void texture_2d::create_image(rasterimage::dimensioned::dimensions_type dims)
 	image_info.usage =
 		VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 	image_info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-	check_vk_result(vkCreateImage(ctx.device, &image_info, nullptr, &this->image), "vkCreateImage");
+	VkImage raw_image = VK_NULL_HANDLE;
+	check_vk_result(vkCreateImage(ctx.device, &image_info, nullptr, &raw_image), "vkCreateImage");
+	this->image.reset(ctx.device, raw_image);
 
 	VkMemoryRequirements mem_reqs{};
-	vkGetImageMemoryRequirements(ctx.device, this->image, &mem_reqs);
+	vkGetImageMemoryRequirements(ctx.device, this->image.get(), &mem_reqs);
 	const auto alloc_info = VkMemoryAllocateInfo{
 		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
 		.allocationSize = mem_reqs.size,
 		.memoryTypeIndex = pick_host_visible_memory_type(ctx.physical_device, mem_reqs)
 	};
-	check_vk_result(vkAllocateMemory(ctx.device, &alloc_info, nullptr, &this->memory), "vkAllocateMemory");
-	check_vk_result(vkBindImageMemory(ctx.device, this->image, this->memory, 0), "vkBindImageMemory");
+	VkDeviceMemory raw_memory = VK_NULL_HANDLE;
+	check_vk_result(vkAllocateMemory(ctx.device, &alloc_info, nullptr, &raw_memory), "vkAllocateMemory");
+	this->memory.reset(ctx.device, raw_memory);
+	check_vk_result(vkBindImageMemory(ctx.device, this->image.get(), this->memory.get(), 0), "vkBindImageMemory");
 
 	const auto view_info = VkImageViewCreateInfo{
 		.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-		.image = this->image,
+		.image = this->image.get(),
 		.viewType = VK_IMAGE_VIEW_TYPE_2D,
 		.format = this->format,
 		.components =
@@ -298,7 +307,9 @@ void texture_2d::create_image(rasterimage::dimensioned::dimensions_type dims)
 						 .baseArrayLayer = 0,
 						 .layerCount = 1}
 	};
-	check_vk_result(vkCreateImageView(ctx.device, &view_info, nullptr, &this->image_view), "vkCreateImageView");
+	VkImageView raw_view = VK_NULL_HANDLE;
+	check_vk_result(vkCreateImageView(ctx.device, &view_info, nullptr, &raw_view), "vkCreateImageView");
+	this->image_view.reset(ctx.device, raw_view);
 }
 
 void texture_2d::create_sampler(ruis::render::factory::texture_2d_parameters params)
@@ -326,5 +337,7 @@ void texture_2d::create_sampler(ruis::render::factory::texture_2d_parameters par
 		.borderColor = VK_BORDER_COLOR_INT_TRANSPARENT_BLACK,
 		.unnormalizedCoordinates = VK_FALSE
 	};
-	check_vk_result(vkCreateSampler(ctx.device, &sampler_info, nullptr, &this->sampler), "vkCreateSampler");
+	VkSampler raw_sampler = VK_NULL_HANDLE;
+	check_vk_result(vkCreateSampler(ctx.device, &sampler_info, nullptr, &raw_sampler), "vkCreateSampler");
+	this->sampler.reset(ctx.device, raw_sampler);
 }

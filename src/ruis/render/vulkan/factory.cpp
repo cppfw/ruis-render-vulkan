@@ -52,26 +52,29 @@ factory::factory(const utki::shared_ref<const surface>& surface) : //
 			.queueFamilyIndex = 0
 		};
 		{
-			check_vk_result(
-				vkCreateCommandPool(this->device, &pool_info, nullptr, &this->one_shot_pool),
-				"vkCreateCommandPool"
-			);
+			VkCommandPool pool = VK_NULL_HANDLE;
+			check_vk_result(vkCreateCommandPool(this->device, &pool_info, nullptr, &pool), "vkCreateCommandPool");
+			this->one_shot_pool.reset(this->device, pool);
 		}
 
+		VkCommandBuffer command_buffer = VK_NULL_HANDLE;
 		const auto alloc_info = VkCommandBufferAllocateInfo{
 			.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-			.commandPool = this->one_shot_pool,
+			.commandPool = this->one_shot_pool.get(),
 			.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
 			.commandBufferCount = 1
 		};
 		check_vk_result(
-			vkAllocateCommandBuffers(this->device, &alloc_info, &this->one_shot_command_buffer),
+			vkAllocateCommandBuffers(this->device, &alloc_info, &command_buffer),
 			"vkAllocateCommandBuffers"
 		);
+		this->one_shot_command_buffer.reset(this->device, this->one_shot_pool.get(), command_buffer);
 	}
 	{
 		const auto fence_info = VkFenceCreateInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-		check_vk_result(vkCreateFence(this->device, &fence_info, nullptr, &this->one_shot_fence), "vkCreateFence");
+		VkFence fence = VK_NULL_HANDLE;
+		check_vk_result(vkCreateFence(this->device, &fence_info, nullptr, &fence), "vkCreateFence");
+		this->one_shot_fence.reset(this->device, fence);
 	}
 
 	// ---- descriptor set layouts + pipeline layouts (shared) ----
@@ -90,10 +93,12 @@ factory::factory(const utki::shared_ref<const surface>& surface) : //
 				.bindingCount = 1,
 				.pBindings = &ubo_binding
 			};
+			VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
 			check_vk_result(
-				vkCreateDescriptorSetLayout(this->device, &dsl_info, nullptr, &this->dsl_no_tex),
+				vkCreateDescriptorSetLayout(this->device, &dsl_info, nullptr, &dsl),
 				"vkCreateDescriptorSetLayout"
 			);
+			this->dsl_no_tex.reset(this->device, dsl);
 		}
 
 		const auto with_tex_bindings = std::array<VkDescriptorSetLayoutBinding, 2>{
@@ -109,77 +114,55 @@ factory::factory(const utki::shared_ref<const surface>& surface) : //
 				.bindingCount = 2,
 				.pBindings = with_tex_bindings.data()
 			};
+			VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
 			check_vk_result(
-				vkCreateDescriptorSetLayout(this->device, &dsl_info, nullptr, &this->dsl_with_tex),
+				vkCreateDescriptorSetLayout(this->device, &dsl_info, nullptr, &dsl),
 				"vkCreateDescriptorSetLayout"
 			);
+			this->dsl_with_tex.reset(this->device, dsl);
 		}
 	}
 	{
 		{
+			const auto dsl = this->dsl_no_tex.get();
 			const auto pl_info = VkPipelineLayoutCreateInfo{
 				.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
 				.setLayoutCount = 1,
-				.pSetLayouts = &this->dsl_no_tex
+				.pSetLayouts = &dsl
 			};
-			check_vk_result(
-				vkCreatePipelineLayout(this->device, &pl_info, nullptr, &this->pipeline_layout_no_tex),
-				"vkCreatePipelineLayout"
-			);
+			VkPipelineLayout layout = VK_NULL_HANDLE;
+			check_vk_result(vkCreatePipelineLayout(this->device, &pl_info, nullptr, &layout), "vkCreatePipelineLayout");
+			this->pipeline_layout_no_tex.reset(this->device, layout);
 		}
 		{
+			const auto dsl = this->dsl_with_tex.get();
 			const auto pl_info = VkPipelineLayoutCreateInfo{
 				.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
 				.setLayoutCount = 1,
-				.pSetLayouts = &this->dsl_with_tex
+				.pSetLayouts = &dsl
 			};
-			check_vk_result(
-				vkCreatePipelineLayout(this->device, &pl_info, nullptr, &this->pipeline_layout_with_tex),
-				"vkCreatePipelineLayout"
-			);
+			VkPipelineLayout layout = VK_NULL_HANDLE;
+			check_vk_result(vkCreatePipelineLayout(this->device, &pl_info, nullptr, &layout), "vkCreatePipelineLayout");
+			this->pipeline_layout_with_tex.reset(this->device, layout);
 		}
 	}
 	{
 		const auto pc_info = VkPipelineCacheCreateInfo{.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-		check_vk_result(
-			vkCreatePipelineCache(this->device, &pc_info, nullptr, &this->pipeline_cache),
-			"vkCreatePipelineCache"
-		);
+		VkPipelineCache cache = VK_NULL_HANDLE;
+		check_vk_result(vkCreatePipelineCache(this->device, &pc_info, nullptr, &cache), "vkCreatePipelineCache");
+		this->pipeline_cache.reset(this->device, cache);
 	}
 }
 
 factory::~factory()
 {
-	// destroy any objects queued for deferred destruction (see defer_destroy())
+	// destroy any objects queued for deferred destruction (see defer_destroy()) before
+	// the factory's own resources are destroyed (the RAII members are destroyed after
+	// this destructor body runs)
 	this->flush_deferred();
 
-	// ---- shared descriptor / pipeline resources ----
-	if (this->pipeline_cache != VK_NULL_HANDLE) {
-		vkDestroyPipelineCache(this->device, this->pipeline_cache, nullptr);
-	}
-	if (this->pipeline_layout_no_tex != VK_NULL_HANDLE) {
-		vkDestroyPipelineLayout(this->device, this->pipeline_layout_no_tex, nullptr);
-	}
-	if (this->pipeline_layout_with_tex != VK_NULL_HANDLE) {
-		vkDestroyPipelineLayout(this->device, this->pipeline_layout_with_tex, nullptr);
-	}
-	if (this->dsl_no_tex != VK_NULL_HANDLE) {
-		vkDestroyDescriptorSetLayout(this->device, this->dsl_no_tex, nullptr);
-	}
-	if (this->dsl_with_tex != VK_NULL_HANDLE) {
-		vkDestroyDescriptorSetLayout(this->device, this->dsl_with_tex, nullptr);
-	}
-
-	// ---- one-shot command submission resources ----
-	if (this->one_shot_fence != VK_NULL_HANDLE) {
-		vkDestroyFence(this->device, this->one_shot_fence, nullptr);
-	}
-	if (this->one_shot_command_buffer != VK_NULL_HANDLE) {
-		vkFreeCommandBuffers(this->device, this->one_shot_pool, 1, &this->one_shot_command_buffer);
-	}
-	if (this->one_shot_pool != VK_NULL_HANDLE) {
-		vkDestroyCommandPool(this->device, this->one_shot_pool, nullptr);
-	}
+	// all the Vulkan handles are owned by RAII wrappers (see raii.hpp) and are
+	// destroyed automatically in the reverse order of their declaration
 }
 
 void factory::frame_begun() const
@@ -196,48 +179,23 @@ void factory::frame_finished() const
 	}
 }
 
-void factory::defer_destroy(const deferred_destruction& handles) const
+void factory::defer_destroy(deferred_destruction&& handles) const
 {
 	if (this->frames_in_flight == 0) {
-		// no context has a frame in flight: nothing can reference the object anymore
-		this->destroy_deferred(handles);
+		// no context has a frame in flight: nothing can reference the object anymore;
+		// the handles are destroyed when the parameter goes out of scope
 		return;
 	}
 	// a context may still have the object bound in a recorded-but-not-submitted command
 	// buffer: queue the destruction until the last in-flight frame completes
-	this->deferred_destroys.push_back(handles);
+	this->deferred_destroys.push_back(std::move(handles));
 }
 
 void factory::flush_deferred() const
 {
-	auto handles = std::move(this->deferred_destroys);
-	for (const auto& h : handles) {
-		this->destroy_deferred(h);
-	}
-}
-
-void factory::destroy_deferred(const deferred_destruction& handles) const
-{
-	// destroy the handles in the reverse order of their dependencies:
-	// framebuffer -> sampler -> image view -> image -> buffer -> memory
-	if (handles.framebuffer != VK_NULL_HANDLE) {
-		vkDestroyFramebuffer(this->device, handles.framebuffer, nullptr);
-	}
-	if (handles.sampler != VK_NULL_HANDLE) {
-		vkDestroySampler(this->device, handles.sampler, nullptr);
-	}
-	if (handles.image_view != VK_NULL_HANDLE) {
-		vkDestroyImageView(this->device, handles.image_view, nullptr);
-	}
-	if (handles.image != VK_NULL_HANDLE) {
-		vkDestroyImage(this->device, handles.image, nullptr);
-	}
-	if (handles.buffer != VK_NULL_HANDLE) {
-		vkDestroyBuffer(this->device, handles.buffer, nullptr);
-	}
-	if (handles.memory != VK_NULL_HANDLE) {
-		vkFreeMemory(this->device, handles.memory, nullptr);
-	}
+	// the queued wrappers are destroyed in the reverse order of the field declaration
+	// order of deferred_destruction, which is the order required by Vulkan
+	this->deferred_destroys.clear();
 }
 
 utki::shared_ref<ruis::render::factory::shaders> factory::make_shaders() const
@@ -418,23 +376,24 @@ void factory::one_shot(std::function<void(VkCommandBuffer)> cmd) const
 	// that was never submitted (e.g. the first call).
 	vkQueueWaitIdle(this->queue);
 
-	check_vk_result(vkResetCommandBuffer(this->one_shot_command_buffer, 0), "vkResetCommandBuffer");
+	check_vk_result(vkResetCommandBuffer(this->one_shot_command_buffer.get(), 0), "vkResetCommandBuffer");
 	const auto begin_info = VkCommandBufferBeginInfo{
 		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
 		.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
 	};
-	check_vk_result(vkBeginCommandBuffer(this->one_shot_command_buffer, &begin_info), "vkBeginCommandBuffer");
+	check_vk_result(vkBeginCommandBuffer(this->one_shot_command_buffer.get(), &begin_info), "vkBeginCommandBuffer");
 
-	cmd(this->one_shot_command_buffer);
+	cmd(this->one_shot_command_buffer.get());
 
-	check_vk_result(vkEndCommandBuffer(this->one_shot_command_buffer), "vkEndCommandBuffer");
+	check_vk_result(vkEndCommandBuffer(this->one_shot_command_buffer.get()), "vkEndCommandBuffer");
 
+	const auto cmd_buffer = this->one_shot_command_buffer.get();
 	const auto submit_info = VkSubmitInfo{
 		.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
 		.waitSemaphoreCount = 0,
 		.pWaitSemaphores = nullptr,
 		.commandBufferCount = 1,
-		.pCommandBuffers = &this->one_shot_command_buffer,
+		.pCommandBuffers = &cmd_buffer,
 		.signalSemaphoreCount = 0,
 		.pSignalSemaphores = nullptr
 	};
@@ -458,8 +417,9 @@ void factory::upload_texture(texture_2d* t) const
 		return;
 	}
 
-	VkBuffer staging_buffer = VK_NULL_HANDLE;
-	VkDeviceMemory staging_memory = VK_NULL_HANDLE;
+	// the staging buffer and its memory are owned by an RAII wrapper: they are
+	// destroyed automatically when this function returns
+	vk_buffer_with_memory staging;
 	{
 		const auto buffer_info = VkBufferCreateInfo{
 			.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -467,32 +427,34 @@ void factory::upload_texture(texture_2d* t) const
 			.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
 			.sharingMode = VK_SHARING_MODE_EXCLUSIVE
 		};
-		check_vk_result(vkCreateBuffer(this->device, &buffer_info, nullptr, &staging_buffer), "vkCreateBuffer");
+		VkBuffer buffer = VK_NULL_HANDLE;
+		check_vk_result(vkCreateBuffer(this->device, &buffer_info, nullptr, &buffer), "vkCreateBuffer");
+		staging.buffer.reset(this->device, buffer);
 
 		VkMemoryRequirements mem_reqs{};
-		vkGetBufferMemoryRequirements(this->device, staging_buffer, &mem_reqs);
+		vkGetBufferMemoryRequirements(this->device, buffer, &mem_reqs);
 
 		const auto alloc_info = VkMemoryAllocateInfo{
 			.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
 			.allocationSize = mem_reqs.size,
 			.memoryTypeIndex = pick_host_visible_memory_type(this->physical_device, mem_reqs)
 		};
-		check_vk_result(vkAllocateMemory(this->device, &alloc_info, nullptr, &staging_memory), "vkAllocateMemory");
-		check_vk_result(vkBindBufferMemory(this->device, staging_buffer, staging_memory, 0), "vkBindBufferMemory");
+		VkDeviceMemory mem = VK_NULL_HANDLE;
+		check_vk_result(vkAllocateMemory(this->device, &alloc_info, nullptr, &mem), "vkAllocateMemory");
+		staging.memory.reset(this->device, mem);
+		check_vk_result(vkBindBufferMemory(this->device, buffer, mem, 0), "vkBindBufferMemory");
 	}
 
 	void* mapped = nullptr;
-	check_vk_result(vkMapMemory(this->device, staging_memory, 0, total_size, 0, &mapped), "vkMapMemory");
+	check_vk_result(vkMapMemory(this->device, staging.memory.get(), 0, total_size, 0, &mapped), "vkMapMemory");
 	std::memcpy(static_cast<uint8_t*>(mapped), t->deferred_data.data(), total_size);
-	vkUnmapMemory(this->device, staging_memory);
+	vkUnmapMemory(this->device, staging.memory.get());
 
 	// record the upload commands and submit (one_shot() resets, submits, and waits)
+	const auto staging_buffer = staging.buffer.get();
 	this->one_shot([&](VkCommandBuffer cmd) {
 		t->record_upload_commands(cmd, staging_buffer, 0);
 	});
-
-	vkFreeMemory(this->device, staging_memory, nullptr);
-	vkDestroyBuffer(this->device, staging_buffer, nullptr);
 
 	t->deferred_data.clear();
 	t->uploaded = true;

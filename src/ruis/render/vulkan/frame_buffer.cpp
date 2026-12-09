@@ -21,6 +21,8 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 #include "frame_buffer.hpp"
 
+#include <utility>
+
 #include "context.hpp"
 
 using namespace ruis::render::vulkan;
@@ -45,47 +47,52 @@ frame_buffer::frame_buffer(
 
 	if (vdepth != nullptr) {
 		const auto attachments = std::array<VkImageView, 2>{
-			{vcolor.image_view, vdepth->image_view}
+			{vcolor.image_view.get(), vdepth->image_view.get()}
 		};
 		const auto fb_info = VkFramebufferCreateInfo{
 			.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-			.renderPass = ctx.fbo_render_pass_clear_depth, // same attachment layout for clear/load
+			.renderPass = ctx.fbo_render_pass_clear_depth.get(), // same attachment layout for clear/load
 			.attachmentCount = 2,
 			.pAttachments = attachments.data(),
 			.width = w,
 			.height = h,
 			.layers = 1
 		};
-		check_vk_result(vkCreateFramebuffer(ctx.device, &fb_info, nullptr, &this->framebuffer), "vkCreateFramebuffer");
+		VkFramebuffer raw_fb = VK_NULL_HANDLE;
+		check_vk_result(vkCreateFramebuffer(ctx.device, &fb_info, nullptr, &raw_fb), "vkCreateFramebuffer");
+		this->framebuffer.reset(ctx.device, raw_fb);
 	} else {
-		const auto attachments = std::array<VkImageView, 1>{{vcolor.image_view}};
+		const auto attachments = std::array<VkImageView, 1>{{vcolor.image_view.get()}};
 		const auto fb_info = VkFramebufferCreateInfo{
 			.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-			.renderPass = ctx.fbo_render_pass_clear_nod,
+			.renderPass = ctx.fbo_render_pass_clear_nod.get(),
 			.attachmentCount = 1,
 			.pAttachments = attachments.data(),
 			.width = w,
 			.height = h,
 			.layers = 1
 		};
-		check_vk_result(vkCreateFramebuffer(ctx.device, &fb_info, nullptr, &this->framebuffer), "vkCreateFramebuffer");
+		VkFramebuffer raw_fb = VK_NULL_HANDLE;
+		check_vk_result(vkCreateFramebuffer(ctx.device, &fb_info, nullptr, &raw_fb), "vkCreateFramebuffer");
+		this->framebuffer.reset(ctx.device, raw_fb);
 	}
 }
 
 frame_buffer::~frame_buffer()
 {
-	if (this->framebuffer != VK_NULL_HANDLE) {
+	if (this->framebuffer) {
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast, "the renderer owns the object; the base-class reference comes from the ruis API")
 		const auto& ctx = static_cast<const context&>(this->rendering_context.get());
 		// defer the destruction: the framebuffer may still be referenced by a context's
-		// recorded-but-not-submitted command buffer
-		ctx.factory.get().defer_destroy({.framebuffer = this->framebuffer});
+		// recorded-but-not-submitted command buffer (the ownership of the handle is
+		// moved into the deferred destruction)
+		ctx.factory.get().defer_destroy({.framebuffer = std::move(this->framebuffer)});
 	}
 }
 
 VkFramebuffer frame_buffer::vulkan_framebuffer() const
 {
-	return this->framebuffer;
+	return this->framebuffer.get();
 }
 
 rasterimage::image_variant frame_buffer::get_color_pixels()

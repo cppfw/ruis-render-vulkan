@@ -28,6 +28,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 #include <ruis/render/factory.hpp>
 #include <vulkan/vulkan.h>
 
+#include "raii.hpp"
 #include "surface.hpp"
 #include "vulkan.hpp"
 
@@ -83,27 +84,27 @@ public:
 	// ---- shared pipeline / descriptor resources (used by the per-window context) ----
 	VkPipelineLayout get_pipeline_layout_no_tex() const
 	{
-		return this->pipeline_layout_no_tex;
+		return this->pipeline_layout_no_tex.get();
 	}
 
 	VkPipelineLayout get_pipeline_layout_with_tex() const
 	{
-		return this->pipeline_layout_with_tex;
+		return this->pipeline_layout_with_tex.get();
 	}
 
 	VkDescriptorSetLayout get_dsl_no_tex() const
 	{
-		return this->dsl_no_tex;
+		return this->dsl_no_tex.get();
 	}
 
 	VkDescriptorSetLayout get_dsl_with_tex() const
 	{
-		return this->dsl_with_tex;
+		return this->dsl_with_tex.get();
 	}
 
 	VkPipelineCache get_pipeline_cache() const
 	{
-		return this->pipeline_cache;
+		return this->pipeline_cache.get();
 	}
 
 	// ===============================
@@ -181,17 +182,24 @@ public:
 	// = deferred destruction =
 
 	// A set of Vulkan handles created by the factory that must be destroyed together.
-	// Handles that are not part of a particular object are VK_NULL_HANDLE.
+	// Each handle is owned by an RAII wrapper: a handle that is not part of a particular
+	// object is an empty wrapper.
+	//
+	// NOTE: the fields are declared in the dependency order (framebuffer -> sampler ->
+	// image view -> image -> buffer -> memory), so the wrappers are destroyed in the
+	// reverse order (memory -> buffer -> image -> image view -> sampler -> framebuffer),
+	// which is the order required by Vulkan.
 	struct deferred_destruction {
-		VkFramebuffer framebuffer = VK_NULL_HANDLE;
-		VkSampler sampler = VK_NULL_HANDLE;
-		VkImageView image_view = VK_NULL_HANDLE;
-		VkImage image = VK_NULL_HANDLE;
-		VkBuffer buffer = VK_NULL_HANDLE;
-		VkDeviceMemory memory = VK_NULL_HANDLE;
+		vk_framebuffer framebuffer;
+		vk_sampler sampler;
+		vk_image_view image_view;
+		vk_image image;
+		vk_buffer buffer;
+		vk_device_memory memory;
 	};
 
-	// Queue the given handles for destruction.
+	// Queue the given handles for destruction (the ownership of the handles is
+	// transferred to the queue).
 	//
 	// A factory-created object (e.g. a texture or a vertex buffer) may still be
 	// referenced by a context's command buffer that is recorded but not yet submitted:
@@ -200,7 +208,7 @@ public:
 	// has a frame in flight (recorded, or submitted but not yet complete), the handles
 	// are queued and destroyed once the last in-flight frame completes; otherwise they
 	// are destroyed immediately.
-	void defer_destroy(const deferred_destruction& handles) const;
+	void defer_destroy(deferred_destruction&& handles) const;
 
 	// Notify the factory that the calling context has begun recording a frame: from this
 	// point on, its command buffer may reference any object created by the factory.
@@ -212,7 +220,6 @@ public:
 	void frame_finished() const;
 
 private:
-	void destroy_deferred(const deferred_destruction& handles) const;
 	void flush_deferred() const;
 
 	// objects queued for destruction (see defer_destroy())
@@ -221,16 +228,18 @@ private:
 	// yet complete); deferred destructions are executed when it reaches zero
 	mutable uint32_t frames_in_flight = 0;
 	// ---- one-shot command submission (texture uploads) ----
-	VkCommandPool one_shot_pool = VK_NULL_HANDLE;
-	VkCommandBuffer one_shot_command_buffer = VK_NULL_HANDLE;
-	VkFence one_shot_fence = VK_NULL_HANDLE;
+	// NOTE: the declaration order matters: the members are destroyed in the reverse
+	// order of declaration, so the command buffer is always freed before its pool.
+	vk_command_pool one_shot_pool;
+	vk_command_buffer one_shot_command_buffer;
+	vk_fence one_shot_fence;
 
 	// ---- shared descriptor / pipeline layout ----
-	VkPipelineLayout pipeline_layout_no_tex = VK_NULL_HANDLE;
-	VkPipelineLayout pipeline_layout_with_tex = VK_NULL_HANDLE;
-	VkDescriptorSetLayout dsl_no_tex = VK_NULL_HANDLE; // binding 0: UBO
-	VkDescriptorSetLayout dsl_with_tex = VK_NULL_HANDLE; // binding 0: UBO, binding 1: sampled image
-	VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
+	vk_pipeline_layout pipeline_layout_no_tex;
+	vk_pipeline_layout pipeline_layout_with_tex;
+	vk_descriptor_set_layout dsl_no_tex; // binding 0: UBO
+	vk_descriptor_set_layout dsl_with_tex; // binding 0: UBO, binding 1: sampled image
+	vk_pipeline_cache pipeline_cache;
 };
 
 } // namespace ruis::render::vulkan

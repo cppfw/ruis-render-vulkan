@@ -24,6 +24,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 #include <ruis/render/texture_depth.hpp>
 #include <vulkan/vulkan.h>
 
+#include "raii.hpp"
 #include "vulkan.hpp"
 
 namespace ruis::render::vulkan {
@@ -31,9 +32,10 @@ namespace ruis::render::vulkan {
 class texture_depth : public ruis::render::texture_depth
 {
 public:
-	VkImage image = VK_NULL_HANDLE;
-	VkDeviceMemory memory = VK_NULL_HANDLE;
-	VkImageView image_view = VK_NULL_HANDLE;
+	// the depth image, its image view and its device memory (RAII-owned)
+	vk_image image;
+	vk_device_memory memory;
+	vk_image_view image_view;
 
 	texture_depth(
 		utki::shared_ref<const ruis::render::factory> factory, //

@@ -22,6 +22,7 @@ along with this program. If not, see <http://www.gnu.org/licenses/>.
 #include "vertex_buffer.hpp"
 
 #include <cstring>
+#include <utility>
 
 #include "context.hpp"
 
@@ -45,8 +46,9 @@ vertex_buffer::~vertex_buffer()
 	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast, "the renderer owns the object; the base-class reference comes from the ruis API")
 	const auto& f = static_cast<const ruis::render::vulkan::factory&>(this->factory.get());
 	// defer the destruction: the buffer may still be referenced by a context's
-	// recorded-but-not-submitted command buffer
-	f.defer_destroy({.buffer = this->buffer, .memory = this->memory});
+	// recorded-but-not-submitted command buffer (the ownership of the handles is
+	// moved into the deferred destruction)
+	f.defer_destroy({.buffer = std::move(this->buffer), .memory = std::move(this->memory)});
 }
 
 void vertex_buffer::create_vk_buffer(
@@ -69,21 +71,25 @@ void vertex_buffer::create_vk_buffer(
 		.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
 		.sharingMode = VK_SHARING_MODE_EXCLUSIVE
 	};
-	check_vk_result(vkCreateBuffer(ctx.device, &buffer_info, nullptr, &this->buffer), "vkCreateBuffer");
+	VkBuffer raw_buffer = VK_NULL_HANDLE;
+	check_vk_result(vkCreateBuffer(ctx.device, &buffer_info, nullptr, &raw_buffer), "vkCreateBuffer");
+	this->buffer.reset(ctx.device, raw_buffer);
 
 	VkMemoryRequirements mem_reqs{};
-	vkGetBufferMemoryRequirements(ctx.device, this->buffer, &mem_reqs);
+	vkGetBufferMemoryRequirements(ctx.device, this->buffer.get(), &mem_reqs);
 
 	const auto alloc_info = VkMemoryAllocateInfo{
 		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
 		.allocationSize = mem_reqs.size,
 		.memoryTypeIndex = pick_host_visible_memory_type(ctx.physical_device, mem_reqs)
 	};
-	check_vk_result(vkAllocateMemory(ctx.device, &alloc_info, nullptr, &this->memory), "vkAllocateMemory");
-	check_vk_result(vkBindBufferMemory(ctx.device, this->buffer, this->memory, 0), "vkBindBufferMemory");
+	VkDeviceMemory raw_memory = VK_NULL_HANDLE;
+	check_vk_result(vkAllocateMemory(ctx.device, &alloc_info, nullptr, &raw_memory), "vkAllocateMemory");
+	this->memory.reset(ctx.device, raw_memory);
+	check_vk_result(vkBindBufferMemory(ctx.device, this->buffer.get(), this->memory.get(), 0), "vkBindBufferMemory");
 
 	void* mapped = nullptr;
-	check_vk_result(vkMapMemory(ctx.device, this->memory, 0, this->byte_size, 0, &mapped), "vkMapMemory");
+	check_vk_result(vkMapMemory(ctx.device, this->memory.get(), 0, this->byte_size, 0, &mapped), "vkMapMemory");
 	std::memcpy(mapped, data.data(), data.size() * sizeof(float));
-	vkUnmapMemory(ctx.device, this->memory);
+	vkUnmapMemory(ctx.device, this->memory.get());
 }

@@ -145,42 +145,36 @@ context::context(
 			.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
 			.queueFamilyIndex = 0
 		};
-		{
-			check_vk_result(
-				vkCreateCommandPool(this->device, &pool_info, nullptr, &this->command_pool),
-				"vkCreateCommandPool"
-			);
-		}
+		VkCommandPool pool = VK_NULL_HANDLE;
+		check_vk_result(vkCreateCommandPool(this->device, &pool_info, nullptr, &pool), "vkCreateCommandPool");
+		this->command_pool.reset(this->device, pool);
 
+		VkCommandBuffer command_buffer = VK_NULL_HANDLE;
 		const auto alloc_info = VkCommandBufferAllocateInfo{
 			.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-			.commandPool = this->command_pool,
+			.commandPool = pool,
 			.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
 			.commandBufferCount = 1
 		};
 		check_vk_result(
-			vkAllocateCommandBuffers(this->device, &alloc_info, &this->command_buffer),
+			vkAllocateCommandBuffers(this->device, &alloc_info, &command_buffer),
 			"vkAllocateCommandBuffers"
 		);
+		this->command_buffer.reset(this->device, pool, command_buffer);
 	}
 	{
 		const auto fence_info = VkFenceCreateInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-		check_vk_result(vkCreateFence(this->device, &fence_info, nullptr, &this->frame_fence), "vkCreateFence");
+		VkFence fence = VK_NULL_HANDLE;
+		check_vk_result(vkCreateFence(this->device, &fence_info, nullptr, &fence), "vkCreateFence");
+		this->frame_fence.reset(this->device, fence);
 	}
 	{
 		const auto sem_info = VkSemaphoreCreateInfo{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-		{
-			check_vk_result(
-				vkCreateSemaphore(this->device, &sem_info, nullptr, &this->image_available_sem),
-				"vkCreateSemaphore"
-			);
-		}
-		{
-			check_vk_result(
-				vkCreateSemaphore(this->device, &sem_info, nullptr, &this->render_finished_sem),
-				"vkCreateSemaphore"
-			);
-		}
+		VkSemaphore sem = VK_NULL_HANDLE;
+		check_vk_result(vkCreateSemaphore(this->device, &sem_info, nullptr, &sem), "vkCreateSemaphore");
+		this->image_available_sem.reset(this->device, sem);
+		check_vk_result(vkCreateSemaphore(this->device, &sem_info, nullptr, &sem), "vkCreateSemaphore");
+		this->render_finished_sem.reset(this->device, sem);
 	}
 	{
 		const auto pool_sizes = std::array<VkDescriptorPoolSize, 2>{
@@ -194,12 +188,9 @@ context::context(
 			.poolSizeCount = 2,
 			.pPoolSizes = pool_sizes.data()
 		};
-		{
-			check_vk_result(
-				vkCreateDescriptorPool(this->device, &pool_info, nullptr, &this->descriptor_pool),
-				"vkCreateDescriptorPool"
-			);
-		}
+		VkDescriptorPool pool = VK_NULL_HANDLE;
+		check_vk_result(vkCreateDescriptorPool(this->device, &pool_info, nullptr, &pool), "vkCreateDescriptorPool");
+		this->descriptor_pool.reset(this->device, pool);
 	}
 
 	// ---- per-draw uniform buffer ring ----
@@ -281,28 +272,31 @@ void context::create_swapchain()
 		.oldSwapchain = VK_NULL_HANDLE
 	};
 
-	if (this->swapchain != VK_NULL_HANDLE) {
+	if (this->swapchain) {
 		// NOTE: do NOT destroy swapchain images with vkDestroyImage - they are managed by the swapchain
-		// Destroy the image views first
-		for (auto view : this->swapchain_image_views) {
-			if (view != VK_NULL_HANDLE) {
-				vkDestroyImageView(this->device, view, nullptr);
-			}
-		}
-		vkDestroySwapchainKHR(this->device, this->swapchain, nullptr);
+		// Destroy the image views first, then the swapchain (the RAII wrappers destroy
+		// the owned handles)
+		this->swapchain_image_views.clear();
+		this->swapchain.reset(this->device);
 		this->swapchain_images.clear();
 		this->swapchain_image_views.clear();
 	}
 
 	{
-		check_vk_result(vkCreateSwapchainKHR(this->device, &info, nullptr, &this->swapchain), "vkCreateSwapchainKHR");
+		VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+		check_vk_result(vkCreateSwapchainKHR(this->device, &info, nullptr, &swapchain), "vkCreateSwapchainKHR");
+		this->swapchain.reset(this->device, swapchain);
 	}
 
 	uint32_t count = 0;
-	check_vk_result(vkGetSwapchainImagesKHR(this->device, this->swapchain, &count, nullptr), "vkGetSwapchainImagesKHR");
+	const auto swapchain_handle = this->swapchain.get();
+	check_vk_result(
+		vkGetSwapchainImagesKHR(this->device, swapchain_handle, &count, nullptr),
+		"vkGetSwapchainImagesKHR"
+	);
 	this->swapchain_images.resize(count);
 	check_vk_result(
-		vkGetSwapchainImagesKHR(this->device, this->swapchain, &count, this->swapchain_images.data()),
+		vkGetSwapchainImagesKHR(this->device, swapchain_handle, &count, this->swapchain_images.data()),
 		"vkGetSwapchainImagesKHR"
 	);
 	this->swapchain_image_count = count;
@@ -313,7 +307,7 @@ void context::create_swapchain()
 	this->create_depth_image();
 
 	// recreate framebuffers for the new swapchain (only if render passes already exist)
-	if (this->swapchain_render_pass_clear != VK_NULL_HANDLE) {
+	if (this->swapchain_render_pass_clear) {
 		this->create_swapchain_framebuffers();
 	}
 }
@@ -350,19 +344,8 @@ void context::ensure_swapchain_valid()
 void context::create_depth_image()
 {
 	utki::assert(this->window_dims.x() > 0 && this->window_dims.y() > 0, SL);
-	// destroy the old depth image if it exists
-	if (this->depth_image_view != VK_NULL_HANDLE) {
-		vkDestroyImageView(this->device, this->depth_image_view, nullptr);
-		this->depth_image_view = VK_NULL_HANDLE;
-	}
-	if (this->depth_image != VK_NULL_HANDLE) {
-		vkDestroyImage(this->device, this->depth_image, nullptr);
-		this->depth_image = VK_NULL_HANDLE;
-	}
-	if (this->depth_image_memory != VK_NULL_HANDLE) {
-		vkFreeMemory(this->device, this->depth_image_memory, nullptr);
-		this->depth_image_memory = VK_NULL_HANDLE;
-	}
+	// destroy the old depth image (image view, image and memory) if it exists
+	this->depth_image.release_all();
 
 	const auto image_info = VkImageCreateInfo{
 		.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -377,29 +360,27 @@ void context::create_depth_image()
 		.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED
 	};
 	{
-		check_vk_result(vkCreateImage(this->device, &image_info, nullptr, &this->depth_image), "vkCreateImage");
+		VkImage image = VK_NULL_HANDLE;
+		check_vk_result(vkCreateImage(this->device, &image_info, nullptr, &image), "vkCreateImage");
+		this->depth_image.image.reset(this->device, image);
 	}
 
 	VkMemoryRequirements mem_reqs{};
-	vkGetImageMemoryRequirements(this->device, this->depth_image, &mem_reqs);
+	vkGetImageMemoryRequirements(this->device, this->depth_image.image.get(), &mem_reqs);
 	const auto alloc_info = VkMemoryAllocateInfo{
 		.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
 		.allocationSize = mem_reqs.size,
 		.memoryTypeIndex = pick_device_local_memory_type(this->physical_device, mem_reqs)
 	};
-	check_vk_result(
-		vkAllocateMemory(this->device, &alloc_info, nullptr, &this->depth_image_memory),
-		"vkAllocateMemory"
-	);
-	check_vk_result(
-		vkBindImageMemory(this->device, this->depth_image, this->depth_image_memory, 0),
-		"vkBindImageMemory"
-	);
+	VkDeviceMemory mem = VK_NULL_HANDLE;
+	check_vk_result(vkAllocateMemory(this->device, &alloc_info, nullptr, &mem), "vkAllocateMemory");
+	this->depth_image.memory.reset(this->device, mem);
+	check_vk_result(vkBindImageMemory(this->device, this->depth_image.image.get(), mem, 0), "vkBindImageMemory");
 
 	{
 		const auto view_info = VkImageViewCreateInfo{
 			.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-			.image = this->depth_image,
+			.image = this->depth_image.image.get(),
 			.viewType = VK_IMAGE_VIEW_TYPE_2D,
 			.format = VK_FORMAT_D32_SFLOAT,
 			.subresourceRange =
@@ -409,10 +390,9 @@ void context::create_depth_image()
 								   .baseArrayLayer = 0,
 								   .layerCount = 1}
 		};
-		check_vk_result(
-			vkCreateImageView(this->device, &view_info, nullptr, &this->depth_image_view),
-			"vkCreateImageView"
-		);
+		VkImageView view = VK_NULL_HANDLE;
+		check_vk_result(vkCreateImageView(this->device, &view_info, nullptr, &view), "vkCreateImageView");
+		this->depth_image.image_view.reset(this->device, view);
 	}
 }
 
@@ -486,9 +466,9 @@ void context::create_render_passes()
 			.pDependencies = nullptr
 		};
 		{
-			VkRenderPass render_pass{};
+			VkRenderPass render_pass = VK_NULL_HANDLE;
 			check_vk_result(vkCreateRenderPass(this->device, &info, nullptr, &render_pass), "vkCreateRenderPass");
-			return render_pass;
+			return vk_render_pass(this->device, render_pass);
 		}
 	};
 
@@ -539,11 +519,6 @@ void context::create_render_passes()
 void context::create_swapchain_framebuffers()
 {
 	// destroy the old framebuffers (they reference the old swapchain images)
-	for (auto fb : this->swapchain_framebuffers) {
-		if (fb != VK_NULL_HANDLE) {
-			vkDestroyFramebuffer(this->device, fb, nullptr);
-		}
-	}
 	this->swapchain_framebuffers.clear();
 	this->swapchain_image_views.resize(this->swapchain_images.size());
 	this->swapchain_framebuffers.resize(this->swapchain_images.size());
@@ -558,31 +533,27 @@ void context::create_swapchain_framebuffers()
 				.format = this->swapchain_format,
 				.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
 			};
-			{
-				VkImageView image_view{};
-				check_vk_result(vkCreateImageView(this->device, &view_info, nullptr, &image_view), "vkCreateImageView");
-				this->swapchain_image_views[i] = image_view;
-			}
+			VkImageView image_view = VK_NULL_HANDLE;
+			check_vk_result(vkCreateImageView(this->device, &view_info, nullptr, &image_view), "vkCreateImageView");
+			this->swapchain_image_views[i].reset(this->device, image_view);
 		}
 
 		// create framebuffer (color + depth, matching the swapchain render pass)
 		const auto attachments = std::array<VkImageView, 2>{
-			{this->swapchain_image_views[i], this->depth_image_view}
+			{this->swapchain_image_views[i].get(), this->depth_image.image_view.get()}
 		};
 		const auto fb_info = VkFramebufferCreateInfo{
 			.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-			.renderPass = this->swapchain_render_pass_clear, // same attachment layout for clear/load
+			.renderPass = this->swapchain_render_pass_clear.get(), // same attachment layout for clear/load
 			.attachmentCount = 2,
 			.pAttachments = attachments.data(),
 			.width = this->window_dims.x(),
 			.height = this->window_dims.y(),
 			.layers = 1
 		};
-		{
-			VkFramebuffer fb{};
-			check_vk_result(vkCreateFramebuffer(this->device, &fb_info, nullptr, &fb), "vkCreateFramebuffer");
-			this->swapchain_framebuffers[i] = fb;
-		}
+		VkFramebuffer fb = VK_NULL_HANDLE;
+		check_vk_result(vkCreateFramebuffer(this->device, &fb_info, nullptr, &fb), "vkCreateFramebuffer");
+		this->swapchain_framebuffers[i].reset(this->device, fb);
 	}
 }
 
@@ -597,95 +568,14 @@ context::~context()
 		this->factory.get().frame_finished();
 	}
 
-	// destroy frame state
-	if (this->frame_fence != VK_NULL_HANDLE) {
-		vkDestroyFence(this->device, this->frame_fence, nullptr);
-	}
-	if (this->image_available_sem != VK_NULL_HANDLE) {
-		vkDestroySemaphore(this->device, this->image_available_sem, nullptr);
-	}
-	if (this->render_finished_sem != VK_NULL_HANDLE) {
-		vkDestroySemaphore(this->device, this->render_finished_sem, nullptr);
-	}
-	if (this->command_buffer != VK_NULL_HANDLE) {
-		vkFreeCommandBuffers(this->device, this->command_pool, 1, &this->command_buffer);
-	}
-	if (this->command_pool != VK_NULL_HANDLE) {
-		vkDestroyCommandPool(this->device, this->command_pool, nullptr);
-	}
-	// destroy pipelines
-	for (auto& [key, pipeline] : this->pipelines) {
-		vkDestroyPipeline(this->device, pipeline, nullptr);
-	}
-
-	// release the descriptor sets allocated this frame (the wrappers free the sets back
-	// to the pool in their destructors); this must happen before the pool is destroyed
-	this->frame_descriptor_sets.clear();
-	if (this->descriptor_pool != VK_NULL_HANDLE) {
-		vkDestroyDescriptorPool(this->device, this->descriptor_pool, nullptr);
-	}
-
-	// free the per-draw UBO ring
-	for (size_t i = 0; i < this->ubo_ring.size(); ++i) {
-		if (this->ubo_ring_map[i] != nullptr) {
-			vkUnmapMemory(this->device, this->ubo_ring_mem[i]);
-		}
-		if (this->ubo_ring[i] != VK_NULL_HANDLE) {
-			vkDestroyBuffer(this->device, this->ubo_ring[i], nullptr);
-		}
-		if (this->ubo_ring_mem[i] != VK_NULL_HANDLE) {
-			vkFreeMemory(this->device, this->ubo_ring_mem[i], nullptr);
-		}
-	}
-
-	// destroy render passes
-	if (this->swapchain_render_pass_clear != VK_NULL_HANDLE) {
-		vkDestroyRenderPass(this->device, this->swapchain_render_pass_clear, nullptr);
-	}
-	if (this->swapchain_render_pass_load != VK_NULL_HANDLE) {
-		vkDestroyRenderPass(this->device, this->swapchain_render_pass_load, nullptr);
-	}
-	if (this->fbo_render_pass_clear_depth != VK_NULL_HANDLE) {
-		vkDestroyRenderPass(this->device, this->fbo_render_pass_clear_depth, nullptr);
-	}
-	if (this->fbo_render_pass_load_depth != VK_NULL_HANDLE) {
-		vkDestroyRenderPass(this->device, this->fbo_render_pass_load_depth, nullptr);
-	}
-	if (this->fbo_render_pass_clear_nod != VK_NULL_HANDLE) {
-		vkDestroyRenderPass(this->device, this->fbo_render_pass_clear_nod, nullptr);
-	}
-	if (this->fbo_render_pass_load_nod != VK_NULL_HANDLE) {
-		vkDestroyRenderPass(this->device, this->fbo_render_pass_load_nod, nullptr);
-	}
-
-	// destroy swapchain framebuffers
-	for (auto fb : this->swapchain_framebuffers) {
-		if (fb != VK_NULL_HANDLE) {
-			vkDestroyFramebuffer(this->device, fb, nullptr);
-		}
-	}
-
-	// destroy swapchain image views
-	for (auto view : this->swapchain_image_views) {
-		if (view != VK_NULL_HANDLE) {
-			vkDestroyImageView(this->device, view, nullptr);
-		}
-	}
-
-	// destroy depth image
-	if (this->depth_image_view != VK_NULL_HANDLE) {
-		vkDestroyImageView(this->device, this->depth_image_view, nullptr);
-	}
-	if (this->depth_image != VK_NULL_HANDLE) {
-		vkDestroyImage(this->device, this->depth_image, nullptr);
-		vkFreeMemory(this->device, this->depth_image_memory, nullptr);
-	}
-
-	// destroy swapchain (do NOT destroy swapchain images with vkDestroyImage - they are managed by the swapchain)
-	if (this->swapchain != VK_NULL_HANDLE) {
-		vkDestroySwapchainKHR(this->device, this->swapchain, nullptr);
-	}
-	this->swapchain_images.clear();
+	// All the Vulkan objects are owned by RAII wrappers (see raii.hpp) and are
+	// destroyed automatically in the reverse order of their declaration in context.hpp,
+	// which satisfies the destruction order requirements:
+	// - the command buffer is freed before the command pool it was allocated from;
+	// - the per-frame descriptor sets are freed before the descriptor pool;
+	// - the swapchain framebuffers and image views are destroyed before the render
+	//   passes and the depth image they reference;
+	// - the swapchain images are NOT destroyed here: they are managed by the swapchain.
 }
 
 utki::shared_ref<ruis::render::frame_buffer> context::make_framebuffer( //
@@ -831,12 +721,12 @@ VkRenderPass context::get_current_render_pass(bool has_depth, bool clear) const
 {
 	if (this->current_fb == nullptr) {
 		// screen
-		return clear ? this->swapchain_render_pass_clear : this->swapchain_render_pass_load;
+		return clear ? this->swapchain_render_pass_clear.get() : this->swapchain_render_pass_load.get();
 	}
 	if (has_depth) {
-		return clear ? this->fbo_render_pass_clear_depth : this->fbo_render_pass_load_depth;
+		return clear ? this->fbo_render_pass_clear_depth.get() : this->fbo_render_pass_load_depth.get();
 	}
-	return clear ? this->fbo_render_pass_clear_nod : this->fbo_render_pass_load_nod;
+	return clear ? this->fbo_render_pass_clear_nod.get() : this->fbo_render_pass_load_nod.get();
 }
 
 void context::ensure_frame_began()
@@ -852,10 +742,10 @@ void context::ensure_frame_began()
 	{
 		// only wait if a frame has been submitted before
 		if (this->frame_submitted) {
-			const auto wait_res =
-				vkWaitForFences(this->device, 1, &this->frame_fence, VK_TRUE, 2000000000ull); // 2s timeout
+			const auto fence = this->frame_fence.get();
+			const auto wait_res = vkWaitForFences(this->device, 1, &fence, VK_TRUE, 2000000000ull); // 2s timeout
 			if (wait_res == VK_SUCCESS) {
-				vkResetFences(this->device, 1, &this->frame_fence);
+				vkResetFences(this->device, 1, &fence);
 			}
 			// if the wait timed out, the frame is still in progress; proceed anyway
 			// (the command buffer reset will implicitly wait for the GPU)
@@ -864,12 +754,13 @@ void context::ensure_frame_began()
 	}
 
 	// reset and begin the command buffer
-	check_vk_result(vkResetCommandBuffer(this->command_buffer, 0), "vkResetCommandBuffer");
+	const auto cmd_buffer = this->command_buffer.get();
+	check_vk_result(vkResetCommandBuffer(cmd_buffer, 0), "vkResetCommandBuffer");
 	const auto begin_info = VkCommandBufferBeginInfo{
 		.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
 		.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
 	};
-	check_vk_result(vkBeginCommandBuffer(this->command_buffer, &begin_info), "vkBeginCommandBuffer");
+	check_vk_result(vkBeginCommandBuffer(cmd_buffer, &begin_info), "vkBeginCommandBuffer");
 
 	// the command buffer is recording again: from now on, until the frame is submitted and
 	// the GPU work is complete, it may reference any object created by the factory, so the
@@ -897,11 +788,7 @@ void context::allocate_ubo_slot()
 		.sharingMode = VK_SHARING_MODE_EXCLUSIVE
 	};
 	VkBuffer buf = VK_NULL_HANDLE;
-	{
-		VkBuffer buffer{};
-		check_vk_result(vkCreateBuffer(this->device, &buffer_info, nullptr, &buffer), "vkCreateBuffer");
-		buf = buffer;
-	}
+	check_vk_result(vkCreateBuffer(this->device, &buffer_info, nullptr, &buf), "vkCreateBuffer");
 	VkMemoryRequirements mem_reqs{};
 	vkGetBufferMemoryRequirements(this->device, buf, &mem_reqs);
 	const auto alloc_info = VkMemoryAllocateInfo{
@@ -914,9 +801,12 @@ void context::allocate_ubo_slot()
 	check_vk_result(vkBindBufferMemory(this->device, buf, mem, 0), "vkBindBufferMemory");
 	void* mapped = nullptr;
 	check_vk_result(vkMapMemory(this->device, mem, 0, sizeof(draw_uniforms), 0, &mapped), "vkMapMemory");
-	this->ubo_ring.push_back(buf);
-	this->ubo_ring_mem.push_back(mem);
-	this->ubo_ring_map.push_back(mapped);
+	// take the ownership of the raw handles into the RAII wrapper
+	this->ubo_ring.emplace_back();
+	auto& slot = this->ubo_ring.back();
+	slot.buffer.reset(this->device, buf);
+	slot.memory.reset(this->device, mem);
+	slot.mapped = mapped;
 }
 
 VkBuffer context::update_uniforms(const r4::matrix4<float>& m, const r4::vector4<float>& color)
@@ -928,13 +818,14 @@ VkBuffer context::update_uniforms(const r4::matrix4<float>& m, const r4::vector4
 		this->allocate_ubo_slot();
 	}
 	const size_t slot = idx < this->ubo_ring.size() ? idx : (this->ubo_ring.size() - 1);
-	auto* u = static_cast<draw_uniforms*>(this->ubo_ring_map[slot]);
+	auto& ubo = this->ubo_ring[slot];
+	auto* u = static_cast<draw_uniforms*>(ubo.mapped);
 	write_matrix_column_major(u->matrix, m);
 	u->color[0] = color.x();
 	u->color[1] = color.y();
 	u->color[2] = color.z();
 	u->color[3] = color.w();
-	return this->ubo_ring[slot];
+	return ubo.buffer.get();
 }
 
 VkDescriptorSet context::allocate_descriptor_set(
@@ -949,12 +840,12 @@ VkDescriptorSet context::allocate_descriptor_set(
 	VkDescriptorSet set = VK_NULL_HANDLE;
 	const auto alloc_info = VkDescriptorSetAllocateInfo{
 		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-		.descriptorPool = this->descriptor_pool,
+		.descriptorPool = this->descriptor_pool.get(),
 		.descriptorSetCount = 1,
 		.pSetLayouts = &dsl
 	};
 	check_vk_result(vkAllocateDescriptorSets(this->device, &alloc_info, &set), "vkAllocateDescriptorSets");
-	this->frame_descriptor_sets.emplace_back(this->device, this->descriptor_pool, set);
+	this->frame_descriptor_sets.emplace_back(this->device, this->descriptor_pool.get(), set);
 
 	std::vector<VkWriteDescriptorSet> writes;
 
@@ -1013,17 +904,9 @@ void context::draw_indexed(
 		this->begin_render_pass_internal(this->depth_enabled);
 	}
 
-	vkCmdBindPipeline(this->command_buffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-	vkCmdBindDescriptorSets(
-		this->command_buffer,
-		VK_PIPELINE_BIND_POINT_GRAPHICS,
-		layout,
-		0,
-		1,
-		&descriptor_set,
-		0,
-		nullptr
-	);
+	const auto cmd = this->command_buffer.get();
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &descriptor_set, 0, nullptr);
 
 	// set the dynamic viewport and scissor.
 	// In Vulkan the top-left corner of the viewport is at the top-left corner of
@@ -1037,7 +920,7 @@ void context::draw_indexed(
 		.minDepth = 0.0f,
 		.maxDepth = 1.0f
 	};
-	vkCmdSetViewport(this->command_buffer, 0, 1, &viewport_vk);
+	vkCmdSetViewport(cmd, 0, 1, &viewport_vk);
 
 	// The scissor rectangle is in window-system coordinates (origin top-left, y
 	// down), which is the same coordinate space as the viewport. No flip needed.
@@ -1059,7 +942,7 @@ void context::draw_indexed(
 			.extent = {         evp.d.x(),          evp.d.y()}
 		};
 	}
-	vkCmdSetScissor(this->command_buffer, 0, 1, &scissor);
+	vkCmdSetScissor(cmd, 0, 1, &scissor);
 
 	// bind the vertex buffers
 	std::vector<VkBuffer> buffers;
@@ -1067,18 +950,18 @@ void context::draw_indexed(
 	for (const auto& b : va.buffers) {
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast, "the buffer is a vulkan vertex_buffer")
 		const auto& vkb = static_cast<const vertex_buffer&>(b.get());
-		buffers.push_back(vkb.buffer);
+		buffers.push_back(vkb.buffer.get());
 		offsets.push_back(0);
 	}
 	if (!buffers.empty()) {
-		vkCmdBindVertexBuffers(this->command_buffer, 0, uint32_t(buffers.size()), buffers.data(), offsets.data());
+		vkCmdBindVertexBuffers(cmd, 0, uint32_t(buffers.size()), buffers.data(), offsets.data());
 	}
 
 	// bind the index buffer and draw
 	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast, "the indices is a vulkan index_buffer")
 	const auto& vk_indices = static_cast<const index_buffer&>(va.indices.get());
-	vkCmdBindIndexBuffer(this->command_buffer, vk_indices.buffer, 0, vk_indices.index_type);
-	vkCmdDrawIndexed(this->command_buffer, uint32_t(vk_indices.elements_count), 1, 0, 0, 0);
+	vkCmdBindIndexBuffer(cmd, vk_indices.buffer.get(), 0, vk_indices.index_type);
+	vkCmdDrawIndexed(cmd, uint32_t(vk_indices.elements_count), 1, 0, 0, 0);
 }
 
 rasterimage::image_variant context::readback_framebuffer_color(const ruis::render::frame_buffer& fb)
@@ -1095,8 +978,7 @@ rasterimage::image_variant context::readback_framebuffer_color(const ruis::rende
 	const size_t total_bytes = row_bytes * h;
 
 	// create a host-visible staging buffer for the readback
-	VkBuffer staging_buffer = VK_NULL_HANDLE;
-	VkDeviceMemory staging_memory = VK_NULL_HANDLE;
+	vk_buffer_with_memory staging;
 	{
 		const auto buffer_info = VkBufferCreateInfo{
 			.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
@@ -1104,9 +986,11 @@ rasterimage::image_variant context::readback_framebuffer_color(const ruis::rende
 			.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 			.sharingMode = VK_SHARING_MODE_EXCLUSIVE
 		};
+		VkBuffer staging_buffer = VK_NULL_HANDLE;
 		check_vk_result(vkCreateBuffer(this->device, &buffer_info, nullptr, &staging_buffer), "vkCreateBuffer");
+		staging.buffer.reset(this->device, staging_buffer);
 		VkMemoryRequirements mem_reqs{};
-		vkGetBufferMemoryRequirements(this->device, staging_buffer, &mem_reqs);
+		vkGetBufferMemoryRequirements(this->device, staging.buffer.get(), &mem_reqs);
 		VkPhysicalDeviceMemoryProperties props{};
 		vkGetPhysicalDeviceMemoryProperties(this->physical_device, &props);
 		VkMemoryAllocateInfo alloc_info{};
@@ -1120,20 +1004,26 @@ rasterimage::image_variant context::readback_framebuffer_color(const ruis::rende
 				break;
 			}
 		}
+		VkDeviceMemory staging_memory = VK_NULL_HANDLE;
 		check_vk_result(vkAllocateMemory(this->device, &alloc_info, nullptr, &staging_memory), "vkAllocateMemory");
-		check_vk_result(vkBindBufferMemory(this->device, staging_buffer, staging_memory, 0), "vkBindBufferMemory");
+		staging.memory.reset(this->device, staging_memory);
+		check_vk_result(
+			vkBindBufferMemory(this->device, staging.buffer.get(), staging.memory.get(), 0),
+			"vkBindBufferMemory"
+		);
 	}
 
 	// append the readback to the frame's command buffer (the FBO render was recorded there)
 	// ensure the previous frame is complete before beginning a new one
+	const auto cmd = this->command_buffer.get();
 	if (this->frame_submitted) {
-		const auto wait_res =
-			vkWaitForFences(this->device, 1, &this->frame_fence, VK_TRUE, 2000000000ull); // 2s timeout
+		const auto fence = this->frame_fence.get();
+		const auto wait_res = vkWaitForFences(this->device, 1, &fence, VK_TRUE, 2000000000ull); // 2s timeout
 		if (wait_res != VK_SUCCESS) {
 			// the previous frame is not complete; skip the readback
 			throw std::runtime_error("readback: previous frame not complete");
 		}
-		vkResetFences(this->device, 1, &this->frame_fence);
+		vkResetFences(this->device, 1, &fence);
 		this->frame_submitted = false;
 	}
 	this->ensure_frame_began();
@@ -1146,11 +1036,11 @@ rasterimage::image_variant context::readback_framebuffer_color(const ruis::rende
 			.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 			.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
 			.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-			.image = color.image,
+			.image = color.image.get(),
 			.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}
 		};
 		vkCmdPipelineBarrier(
-			this->command_buffer,
+			cmd,
 			VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
 			VK_PIPELINE_STAGE_TRANSFER_BIT,
 			0,
@@ -1171,10 +1061,10 @@ rasterimage::image_variant context::readback_framebuffer_color(const ruis::rende
 			.imageExtent = {w, h, 1}
 		};
 		vkCmdCopyImageToBuffer(
-			this->command_buffer, //
-			color.image,
+			cmd, //
+			color.image.get(),
 			VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-			staging_buffer,
+			staging.buffer.get(),
 			1,
 			&region
 		);
@@ -1188,11 +1078,11 @@ rasterimage::image_variant context::readback_framebuffer_color(const ruis::rende
 			.pWaitSemaphores = nullptr,
 			.pWaitDstStageMask = nullptr,
 			.commandBufferCount = 1,
-			.pCommandBuffers = &this->command_buffer,
+			.pCommandBuffers = &cmd,
 			.signalSemaphoreCount = 0,
 			.pSignalSemaphores = nullptr
 		};
-		check_vk_result(vkEndCommandBuffer(this->command_buffer), "vkEndCommandBuffer");
+		check_vk_result(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
 		check_vk_result(vkQueueSubmit(this->queue, 1, &submit_info, VK_NULL_HANDLE), "vkQueueSubmit");
 		// wait for the GPU to finish using vkQueueWaitIdle (works on AMD driver)
 		check_vk_result(vkQueueWaitIdle(this->queue), "vkQueueWaitIdle");
@@ -1211,12 +1101,15 @@ rasterimage::image_variant context::readback_framebuffer_color(const ruis::rende
 	// read the data back
 	std::vector<uint8_t> buf(total_bytes);
 	void* mapped = nullptr;
-	check_vk_result(vkMapMemory(this->device, staging_memory, 0, total_bytes, 0, &mapped), "vkMapMemory");
+	check_vk_result(vkMapMemory(this->device, staging.memory.get(), 0, total_bytes, 0, &mapped), "vkMapMemory");
+	// note the persistent mapping in the RAII wrapper: if an exception is thrown before
+	// the unmap below, the wrapper unmaps the memory when the staging buffer is released
+	staging.mapped = mapped;
 	std::memcpy(buf.data(), mapped, total_bytes);
-	vkUnmapMemory(this->device, staging_memory);
+	vkUnmapMemory(this->device, staging.memory.get());
+	staging.mapped = nullptr;
 
-	vkDestroyBuffer(this->device, staging_buffer, nullptr);
-	vkFreeMemory(this->device, staging_memory, nullptr);
+	// the staging buffer and its memory are released by the RAII wrapper
 
 	// The Vulkan color attachment is stored top-to-bottom (row 0 = top), which is
 	// already the conventional top-down order, so no flip is needed.
@@ -1250,7 +1143,7 @@ void context::present()
 // ===============================
 // = pipeline management =
 
-VkPipeline context::get_or_create_pipeline(
+const vk_pipeline& context::get_or_create_pipeline(
 	shader_kind kind, //
 	bool textured,
 	VkPrimitiveTopology topology,
@@ -1277,14 +1170,12 @@ VkPipeline context::get_or_create_pipeline(
 		.render_pass = render_pass
 	};
 
-	{
-		auto it = this->pipelines.find(key);
-		if (it != this->pipelines.end()) {
-			return it->second;
-		}
+	auto it = this->pipelines.find(key);
+	if (it != this->pipelines.end()) {
+		return it->second;
 	}
 
-	const auto pipeline = this->build_pipeline(
+	auto pipeline = this->build_pipeline(
 		key,
 		shader_has_a1(kind),
 		vertex_spirv,
@@ -1292,11 +1183,11 @@ VkPipeline context::get_or_create_pipeline(
 		fragment_spirv,
 		fragment_spirv_size
 	);
-	this->pipelines[key] = pipeline;
-	return pipeline;
+	// the pipeline is owned by the cache; return a reference to the cached one
+	return this->pipelines.emplace(key, std::move(pipeline)).first->second;
 }
 
-VkPipeline context::build_pipeline(
+vk_pipeline context::build_pipeline(
 	const pipeline_key& key, //
 	bool has_a1,
 	const void* vertex_spirv,
@@ -1306,16 +1197,20 @@ VkPipeline context::build_pipeline(
 ) const
 {
 	// ---- shader stages ----
+	// the shader modules are RAII-owned: they are destroyed when the function returns
+	// (they are not needed after the pipeline is created)
+	const auto vertex_shader = this->create_shader_module(vertex_spirv, vertex_spirv_size);
+	const auto fragment_shader = this->create_shader_module(fragment_spirv, fragment_spirv_size);
 	const auto vertex_stage = VkPipelineShaderStageCreateInfo{
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 		.stage = VK_SHADER_STAGE_VERTEX_BIT,
-		.module = this->create_shader_module(vertex_spirv, vertex_spirv_size),
+		.module = vertex_shader.get(),
 		.pName = "main"
 	};
 	const auto fragment_stage = VkPipelineShaderStageCreateInfo{
 		.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
 		.stage = VK_SHADER_STAGE_FRAGMENT_BIT,
-		.module = this->create_shader_module(fragment_spirv, fragment_spirv_size),
+		.module = fragment_shader.get(),
 		.pName = "main"
 	};
 	const auto stages = std::array<VkPipelineShaderStageCreateInfo, 2>{
@@ -1475,11 +1370,10 @@ VkPipeline context::build_pipeline(
 		"vkCreateGraphicsPipelines"
 	);
 
-	// destroy the shader modules (they are now baked into the pipeline)
-	vkDestroyShaderModule(this->device, vertex_stage.module, nullptr);
-	vkDestroyShaderModule(this->device, fragment_stage.module, nullptr);
+	// the shader modules are destroyed by their RAII wrappers here (they are now
+	// baked into the pipeline)
 
-	return pipeline;
+	return {this->device, pipeline};
 }
 
 // ===============================
@@ -1506,9 +1400,9 @@ void context::begin_render_pass_internal(bool has_depth)
 			uint32_t index = 0;
 			const auto res = vkAcquireNextImageKHR(
 				this->device, //
-				this->swapchain,
+				this->swapchain.get(),
 				2000000000ull, // 2s timeout
-				this->image_available_sem,
+				this->image_available_sem.get(),
 				VK_NULL_HANDLE,
 				&index
 			);
@@ -1532,14 +1426,14 @@ void context::begin_render_pass_internal(bool has_depth)
 			this->current_swapchain_image = int(index);
 			this->frame_has_swapchain = true;
 		}
-		color_view = this->swapchain_image_views[uint32_t(this->current_swapchain_image)];
+		color_view = this->swapchain_image_views[uint32_t(this->current_swapchain_image)].get();
 		width = this->window_dims.x();
 		height = this->window_dims.y();
 	} else {
 		// FBO
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast, "current_fb is always created by this renderer")
 		const auto& vulkan_fb = static_cast<const frame_buffer&>(*this->current_fb);
-		color_view = vulkan_fb.vulkan_color().image_view;
+		color_view = vulkan_fb.vulkan_color().image_view.get();
 		width = uint32_t(vulkan_fb.vulkan_color().dims().x());
 		height = uint32_t(vulkan_fb.vulkan_color().dims().y());
 	}
@@ -1550,11 +1444,13 @@ void context::begin_render_pass_internal(bool has_depth)
 	VkImageView depth_view = VK_NULL_HANDLE;
 	if (has_depth) {
 		if (this->current_fb == nullptr) {
-			depth_view = this->depth_image_view;
+			depth_view = this->depth_image.image_view.get();
 		} else {
 			// NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast, "current_fb is always created by this renderer")
 			const auto* vulkan_depth = static_cast<const frame_buffer&>(*this->current_fb).vulkan_depth();
-			depth_view = vulkan_depth ? vulkan_depth->image_view : VK_NULL_HANDLE;
+			if (vulkan_depth) {
+				depth_view = vulkan_depth->image_view.get();
+			}
 		}
 		attachments.push_back(depth_view);
 	}
@@ -1587,7 +1483,7 @@ void context::begin_render_pass_internal(bool has_depth)
 				std::to_string(this->current_swapchain_image)
 			);
 		}
-		framebuffer = this->swapchain_framebuffers[uint32_t(this->current_swapchain_image)];
+		framebuffer = this->swapchain_framebuffers[uint32_t(this->current_swapchain_image)].get();
 	} else {
 		// NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast, "current_fb is always created by this renderer")
 		const auto& vulkan_fb = static_cast<const frame_buffer&>(*this->current_fb);
@@ -1607,7 +1503,7 @@ void context::begin_render_pass_internal(bool has_depth)
 	// The render pass handles layout transitions via initialLayout/finalLayout.
 	// Issuing barriers here conflicts with the render pass's expected initialLayout.
 
-	vkCmdBeginRenderPass(this->command_buffer, &begin_info, VK_SUBPASS_CONTENTS_INLINE);
+	vkCmdBeginRenderPass(this->command_buffer.get(), &begin_info, VK_SUBPASS_CONTENTS_INLINE);
 	this->render_pass_in_progress = true;
 	this->active_render_pass = render_pass;
 	this->active_has_depth = has_depth;
@@ -1620,7 +1516,7 @@ void context::end_render_pass_internal()
 		return;
 	}
 
-	vkCmdEndRenderPass(this->command_buffer);
+	vkCmdEndRenderPass(this->command_buffer.get());
 	this->render_pass_in_progress = false;
 }
 
@@ -1631,40 +1527,44 @@ void context::submit_frame(bool present)
 		return;
 	}
 	// end the command buffer
+	const auto cmd = this->command_buffer.get();
+	const auto fence = this->frame_fence.get();
 	{
-		check_vk_result(vkEndCommandBuffer(this->command_buffer), "vkEndCommandBuffer");
+		check_vk_result(vkEndCommandBuffer(cmd), "vkEndCommandBuffer");
 	}
 
 	// build the submit info
 	std::vector<VkSemaphore> wait_sems;
 	std::vector<VkPipelineStageFlags> wait_stages;
 	if (this->frame_has_swapchain) {
-		wait_sems.push_back(this->image_available_sem);
+		wait_sems.push_back(this->image_available_sem.get());
 		wait_stages.push_back(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 	}
 
+	const auto render_finished_sem = this->render_finished_sem.get();
 	const auto submit_info = VkSubmitInfo{
 		.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
 		.waitSemaphoreCount = uint32_t(wait_sems.size()),
 		.pWaitSemaphores = wait_sems.data(),
 		.pWaitDstStageMask = wait_stages.data(),
 		.commandBufferCount = 1,
-		.pCommandBuffers = &this->command_buffer,
+		.pCommandBuffers = &cmd,
 		.signalSemaphoreCount = present ? 1u : 0u,
-		.pSignalSemaphores = present ? &this->render_finished_sem : nullptr
+		.pSignalSemaphores = present ? &render_finished_sem : nullptr
 	};
-	check_vk_result(vkQueueSubmit(this->queue, 1, &submit_info, this->frame_fence), "vkQueueSubmit");
+	check_vk_result(vkQueueSubmit(this->queue, 1, &submit_info, fence), "vkQueueSubmit");
 	this->frame_submitted = true;
 
 	if (present) {
 		// present the swapchain image
 		const auto present_image_index = uint32_t(this->current_swapchain_image);
+		const auto swapchain = this->swapchain.get();
 		const auto present_info = VkPresentInfoKHR{
 			.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
 			.waitSemaphoreCount = 1,
-			.pWaitSemaphores = &this->render_finished_sem,
+			.pWaitSemaphores = &render_finished_sem,
 			.swapchainCount = 1,
-			.pSwapchains = &this->swapchain,
+			.pSwapchains = &swapchain,
 			.pImageIndices = &present_image_index,
 			.pResults = nullptr
 		};
@@ -1679,11 +1579,8 @@ void context::submit_frame(bool present)
 	{
 		check_vk_result(vkQueueWaitIdle(this->queue), "vkQueueWaitIdle");
 		constexpr uint64_t one_second_ns = 1000000000ull; // 1 second in nanoseconds
-		check_vk_result(
-			vkWaitForFences(this->device, 1, &this->frame_fence, VK_TRUE, one_second_ns),
-			"vkWaitForFences"
-		);
-		vkResetFences(this->device, 1, &this->frame_fence);
+		check_vk_result(vkWaitForFences(this->device, 1, &fence, VK_TRUE, one_second_ns), "vkWaitForFences");
+		vkResetFences(this->device, 1, &fence);
 		this->frame_submitted = false;
 	}
 
@@ -1707,7 +1604,7 @@ void context::submit_frame(bool present)
 	this->pending_clear = false;
 }
 
-VkShaderModule context::create_shader_module(const void* spirv, size_t size_words) const
+vk_shader_module context::create_shader_module(const void* spirv, size_t size_words) const
 {
 	const auto* words = static_cast<const uint32_t*>(spirv);
 	const auto info = VkShaderModuleCreateInfo{
@@ -1715,9 +1612,7 @@ VkShaderModule context::create_shader_module(const void* spirv, size_t size_word
 		.codeSize = size_words * sizeof(uint32_t),
 		.pCode = words
 	};
-	{
-		VkShaderModule shader_module{};
-		check_vk_result(vkCreateShaderModule(this->device, &info, nullptr, &shader_module), "vkCreateShaderModule");
-		return shader_module;
-	}
+	VkShaderModule shader_module = VK_NULL_HANDLE;
+	check_vk_result(vkCreateShaderModule(this->device, &info, nullptr, &shader_module), "vkCreateShaderModule");
+	return {this->device, shader_module};
 }
